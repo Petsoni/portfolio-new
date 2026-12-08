@@ -62,3 +62,12 @@
   position: relative; // paints above the thumb
   white-space: nowrap;
 }
+
+// An icon in place of the label: the same box as a line of the label, so
+// icon and text options stand the same height.
+.variant-switcher-option-icon {
+  position: relative; // paints above the thumb
+  display: inline-flex;
+  align-items: center;
+  height: 1lh;
+}
