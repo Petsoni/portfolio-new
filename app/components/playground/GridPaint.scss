@@ -23,6 +23,8 @@ $badge-icon: 12px;
 
 // The cell under a hovering pointer shows the paint at this strength.
 $preview-opacity: 0.4;
+// A grid line between two painted cells shows at this strength.
+$joined-line-opacity: 0.3;
 
 .grid-paint {
   display: flex;
@@ -64,6 +66,12 @@ $preview-opacity: 0.4;
   stroke: var(--line-border);
   stroke-width: 1px;
   vector-effect: non-scaling-stroke;
+}
+
+// Between two painted cells the line steps back: the patch reads as one,
+// its cells still countable.
+.grid-paint-lines-joined {
+  stroke-opacity: $joined-line-opacity;
 }
 
 // A painted cell lands like a stamp: it grows in from --stamp-scale about

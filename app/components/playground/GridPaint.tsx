@@ -234,17 +234,20 @@ interface Flip {
   id: number;
   /** The picture cleared: an undo that brings it back stops the flip. */
   painting: Painting;
+  /** How many rows, from the top, have landed. */
+  landed: number;
   /**
    * Every cell, cut in halves, in rows top to bottom. A row's cells flip
    * as one, so each part is one path: the falling top halves and the paint
    * under them one per color (`undefined` for the bare cells), the landing
-   * backs one for all, and the shade on each, `tops` and `land`, too. A
-   * row flips `at` of the sweep after the top one: how far below it it
-   * sits, as a share of the frame, so the flip travels at one speed at
-   * every density.
+   * backs one for all, and the shade on each, `tops` and `land`, too;
+   * `painted` keys its painted cells. A row flips `at` of the sweep after
+   * the top one: how far below it it sits, as a share of the frame, so the
+   * flip travels at one speed at every density.
    */
   rows: {
     at: number;
+    painted: string[];
     falls: [fill: string | undefined, path: string][];
     under: [fill: string, path: string][];
     tops: string;
@@ -258,21 +261,27 @@ function flipOf(id: number, tiling: Tiling, painting: Painting): Flip {
   return {
     id,
     painting,
+    landed: 0,
     rows: rows.map((cells) => {
       const falls = new Map<string | undefined, string>();
       const under = new Map<string, string>();
+      const painted: string[] = [];
       let tops = "";
       let land = "";
       for (const cell of cells) {
         const halves = cellHalves(cell);
         const fill = painting[cell.key];
         falls.set(fill, (falls.get(fill) ?? "") + halves.top);
-        if (fill) under.set(fill, (under.get(fill) ?? "") + halves.bottom);
+        if (fill) {
+          under.set(fill, (under.get(fill) ?? "") + halves.bottom);
+          painted.push(cell.key);
+        }
         tops += halves.top;
         land += halves.bottom;
       }
       return {
         at: (cells[0].center[1] - top) / FRAME,
+        painted,
         falls: [...falls],
         under: [...under],
         tops,
@@ -595,10 +604,34 @@ function GridPaint() {
     ),
     [gridId, state.painting, tiling],
   );
-  const lines = useMemo(
-    () => <path className="grid-paint-lines" d={tiling.linesPath} />,
-    [tiling],
-  );
+  // A line between two painted cells is drawn fainter than one with a bare
+  // cell beside it, so a painted patch reads as one. A cleared picture's
+  // cells count as painted until their row lands, so its lines hold while
+  // it flips.
+  const lines = useMemo(() => {
+    const turning = new Set(
+      flips.flatMap((flip) =>
+        flip.rows.slice(flip.landed).flatMap((row) => row.painted),
+      ),
+    );
+    const painted = (key: string) =>
+      Boolean(state.painting[key]) || turning.has(key);
+    let open = "";
+    let joined = "";
+    for (const { path, cells: sides } of tiling.edges) {
+      if (sides.length === 2 && sides.every(painted)) {
+        joined += path;
+      } else {
+        open += path;
+      }
+    }
+    return (
+      <>
+        <path className="grid-paint-lines" d={open} />
+        <path className="grid-paint-lines grid-paint-lines-joined" d={joined} />
+      </>
+    );
+  }, [flips, state.painting, tiling]);
   // Under the paint, so a stroke made mid-flip lands on top of it.
   const flipping = useMemo(
     () =>
@@ -606,10 +639,20 @@ function GridPaint() {
         <g
           key={id}
           onAnimationEnd={(event) => {
-            // The rows run top to bottom: the last one landed ends it.
-            if (event.target === event.currentTarget.lastElementChild) {
-              setFlips((current) => current.filter((flip) => flip.id !== id));
-            }
+            // A row lands as its group's own animation ends (a flap's end
+            // is not a landing). The rows run top to bottom, so the last
+            // one landed ends the flip.
+            const row = Array.from(event.currentTarget.children).indexOf(
+              event.target as Element,
+            );
+            if (row < 0) return;
+            setFlips((current) =>
+              current.flatMap((flip) => {
+                if (flip.id !== id) return [flip];
+                if (row === flip.rows.length - 1) return [];
+                return [{ ...flip, landed: Math.max(flip.landed, row + 1) }];
+              }),
+            );
           }}
         >
           {rows.map(({ at, falls, under, tops, land }, index) => (

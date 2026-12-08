@@ -37,8 +37,15 @@ export interface Tiling {
   step: Point;
   /** Spacing of the samples along a drag, so a stroke skips no cell. */
   sampleGap: number;
-  /** Every cell's outline as one SVG path: the grid lines. */
-  linesPath: string;
+  /** The grid lines: every edge between cells, once. */
+  edges: Edge[];
+}
+
+export interface Edge {
+  /** The edge as an SVG path. */
+  path: string;
+  /** The keys of the cells either side: two, or one on the grid's rim. */
+  cells: string[];
 }
 
 export function inFrame(x: number, y: number) {
@@ -90,12 +97,20 @@ function assemble(
 ): Tiling {
   const cells = candidates.filter(visible).map(buildCell);
   const byKey = new Map(cells.map((cell) => [cell.key, cell]));
-  const linesPath = cells
-    .map(
-      ({ points }) =>
-        `M${points.map(([x, y]) => `${round(x)} ${round(y)}`).join("L")}Z`,
-    )
-    .join("");
+  // Neighbours share an edge: rounded, its two ends name it the same from
+  // either side.
+  const edges = new Map<string, Edge>();
+  for (const { key, points } of cells) {
+    points.forEach((point, index) => {
+      const [from, to] = [point, points[(index + 1) % points.length]]
+        .map(([x, y]) => `${round(x)},${round(y)}`)
+        .sort();
+      const id = `${from} ${to}`;
+      const edge = edges.get(id);
+      if (edge) edge.cells.push(key);
+      else edges.set(id, { path: `M${from}L${to}`, cells: [key] });
+    });
+  }
   return {
     cells,
     cell: (key) => byKey.get(key),
@@ -104,7 +119,7 @@ function assemble(
     // A quarter of the square cell's side is under half the narrowest
     // cell's inradius (the triangle's, 0.44 of the side).
     sampleGap: side / 4,
-    linesPath,
+    edges: [...edges.values()],
   };
 }
 
