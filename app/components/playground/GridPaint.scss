@@ -1,0 +1,230 @@
+// ---------------------------------------------------------------------------
+// GridPaint — the paint frame and its panel. The panel sits on the frame's
+// right while both fit and drops under it when they don't, with no
+// breakpoint: the frame takes the room, the panel holds its width.
+// ---------------------------------------------------------------------------
+
+// The panel's width beside the frame, and the narrowest the frame gets
+// before the panel wraps under it.
+$panel-width: 256px;
+$frame-min: 280px;
+// Beside each other, the frame takes all the spare room: its grow factor
+// dwarfs the panel's 1. Alone on a line, each fills it.
+$frame-grow: 999;
+
+// A swatch: a dot in a tap-sized target; picked, a ring $ring-gap outside.
+$swatch-dot: 28px;
+$swatch-border: 1px;
+$ring-gap: 2px;
+$ring-width: 2px;
+// The custom swatch's badge, and the plus in it.
+$badge-size: 16px;
+$badge-icon: 12px;
+
+// The cell under a hovering pointer shows the paint at this strength.
+$preview-opacity: 0.4;
+
+.grid-paint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-8);
+  width: 100%;
+}
+
+// --- The frame ------------------------------------------------------------
+
+.grid-paint-frame {
+  flex: $frame-grow 1 $frame-min;
+  min-width: 0;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border: 1px solid var(--line-border);
+  border-radius: var(--radius-control);
+  background: var(--surface-raised);
+  cursor: crosshair;
+  // A finger on the frame paints instead of scrolling the page.
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+
+  svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    // The frame takes every pointer event; nothing inside is a target.
+    pointer-events: none;
+  }
+}
+
+// Drawn over the paint, so the grid stays readable across painted cells.
+.grid-paint-lines {
+  fill: none;
+  stroke: var(--line-border);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+
+// A painted cell lands like a stamp: it grows in from --stamp-scale about
+// its own centre, fading in. A repaint in another color just changes it.
+.grid-paint-cell {
+  transform-box: fill-box;
+  transform-origin: center;
+
+  @media (prefers-reduced-motion: no-preference) {
+    animation: grid-paint-stamp var(--duration-press) var(--ease-out);
+  }
+}
+
+@keyframes grid-paint-stamp {
+  from {
+    opacity: 0;
+    transform: scale(var(--stamp-scale));
+  }
+}
+
+.grid-paint-preview {
+  opacity: $preview-opacity;
+
+  // The eraser previews as the canvas showing through the paint.
+  .grid-paint-frame[data-tool="eraser"] & {
+    fill: var(--surface-raised);
+  }
+}
+
+// The keyboard cursor: the focus ring's stroke round one cell, shown only
+// while the frame has keyboard focus.
+.grid-paint-cursor {
+  fill: none;
+  stroke: var(--focus-ring-color);
+  stroke-width: var(--focus-ring-width);
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+  opacity: 0;
+
+  .grid-paint-frame:focus-visible & {
+    opacity: 1;
+  }
+}
+
+// --- The panel ------------------------------------------------------------
+
+.grid-paint-panel {
+  flex: 1 1 $panel-width;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  min-width: 0;
+}
+
+.grid-paint-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+// A fieldset's legend sits outside its flex layout, so it spaces itself.
+.grid-paint-legend {
+  margin-bottom: var(--space-2);
+  padding: 0;
+  font-weight: 500;
+  color: var(--ink-heading);
+}
+
+// As many swatches to a row as fit: five beside the frame, all nine on one
+// row under it.
+.grid-paint-swatches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, var(--tap-target));
+  gap: var(--space-1);
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.grid-paint-swatch {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--tap-target);
+  height: var(--tap-target);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+// The real control, invisible over the whole target: a radio for a swatch,
+// the native color input for the custom one.
+.grid-paint-swatch-input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.grid-paint-swatch-dot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: $swatch-dot;
+  height: $swatch-dot;
+  // Chalk needs an edge on the light canvas, ink on the dark one.
+  border: $swatch-border solid var(--line-border);
+  border-radius: 50%;
+
+  // The picked ring, in every swatch, cross-faded like the switcher's
+  // thumb. Its inset is from inside the dot's border.
+  &::after {
+    content: "";
+    position: absolute;
+    inset: -($swatch-border + $ring-gap + $ring-width);
+    border: $ring-width solid var(--ink-heading);
+    border-radius: 50%;
+    opacity: 0;
+    transition: opacity var(--duration-ui) var(--ease-out);
+  }
+}
+
+.grid-paint-swatch-input:checked + .grid-paint-swatch-dot::after,
+.grid-paint-swatch[data-selected] .grid-paint-swatch-dot::after {
+  opacity: 1;
+}
+
+// The one focus ring, drawn round the dot just outside the picked ring.
+.grid-paint-swatch-input:focus-visible + .grid-paint-swatch-dot {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: calc(#{$ring-gap + $ring-width} + var(--focus-ring-offset));
+}
+
+// A plus on the canvas color marks the custom swatch, legible on whatever
+// color is picked.
+.grid-paint-swatch-badge {
+  display: grid;
+  place-items: center;
+  width: $badge-size;
+  height: $badge-size;
+  border-radius: 50%;
+  background: var(--surface-raised);
+  color: var(--ink-heading);
+  box-shadow: var(--shadow-tactile);
+
+  svg {
+    width: $badge-icon;
+    height: $badge-icon;
+  }
+}
+
+.grid-paint-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}

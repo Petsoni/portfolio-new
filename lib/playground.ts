@@ -20,6 +20,12 @@ export const playgroundItems = [
     href: "/playground/dropdown",
   },
   {
+    id: "grid-paint",
+    name: "Grid Paint",
+    meta: "Tiled paint frame",
+    href: "/playground/grid-paint",
+  },
+  {
     id: "multistate-button",
     name: "Multistate Button",
     meta: "Stateful action button",

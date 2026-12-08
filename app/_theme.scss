@@ -104,6 +104,20 @@ $tactile-none: 0 1px 1px transparent, 0 2px 1px transparent,
   --shadow-spotlight-glow: 0 0 14px 3px #{rgba($orange-600, 0.4)},
     0 0 28px 6px #{rgba($orange-500, 0.18)};
   --shadow-spotlight-spark: 0 0 3px 1px #{rgba($orange-200, 0.8)};
+
+  // Grid Paint (playground): the swatches, and the color the custom picker
+  // starts on. Paint is the visitor's picture, not the site's chrome, so it
+  // is the same in both themes; ink and chalk give each theme a color that
+  // stands out on its canvas.
+  --paint-ink: #{$gray-950};
+  --paint-chalk: #{$white};
+  --paint-red: #{$red-500};
+  --paint-ember: #{$orange-500};
+  --paint-yellow: #{$yellow-400};
+  --paint-green: #{$green-500};
+  --paint-blue: #{$blue-500};
+  --paint-pink: #{$pink-500};
+  --paint-custom: #{$teal-500};
 }
 
 @mixin dark {

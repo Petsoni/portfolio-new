@@ -129,6 +129,10 @@ body {
     1
   );
 
+  // A cell painted in the Grid Paint frame lands like a stamp: it grows
+  // from this scale to full size, fading in, over --duration-press.
+  --stamp-scale: 0.6;
+
   // Focus ring: one indicator for every focusable element, in the heading
   // color of the current theme — 10.9:1 on the light page, 16.6:1 on the
   // dark one (WCAG 1.4.11 asks for 3:1).

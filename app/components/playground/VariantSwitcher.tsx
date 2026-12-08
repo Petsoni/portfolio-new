@@ -7,6 +7,11 @@ import "./VariantSwitcher.scss";
 interface VariantSwitcherOption<T extends string> {
   value: T;
   label: string;
+  /**
+   * Shown in place of the label, which stays as the option's accessible
+   * name: for options a picture says better, e.g. a shape.
+   */
+  icon?: React.ReactNode;
 }
 
 interface VariantSwitcherProps<T extends string> {
@@ -92,9 +97,18 @@ function VariantSwitcher<T extends string>({
             onClick={() => onChange(option.value)}
           >
             <span className="variant-switcher-thumb" />
-            <span className="variant-switcher-option-label">
-              {option.label}
-            </span>
+            {option.icon ? (
+              <>
+                <span className="variant-switcher-option-icon">
+                  {option.icon}
+                </span>
+                <span className="sr-only">{option.label}</span>
+              </>
+            ) : (
+              <span className="variant-switcher-option-label">
+                {option.label}
+              </span>
+            )}
           </button>
         );
       })}
