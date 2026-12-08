@@ -6,7 +6,8 @@ import "./WorkSection.scss";
 /**
  * The home page's Work section: one card per case study, each linking to
  * /work/[slug]. Renders nothing at all while there is nothing to show — an
- * empty heading or empty cards never ship (see `published` in lib/work.ts).
+ * empty heading or empty cards never ship (see `published` and `showWork`
+ * in lib/work.ts).
  */
 function WorkSection() {
   if (visibleWork.length === 0) return null;
