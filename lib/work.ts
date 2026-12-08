@@ -145,13 +145,22 @@ const work: WorkEntry[] = [
   },
 ];
 
+// The whole Work section is switched off for now: no cards on the home page
+// and no /work pages, in `next dev` as well as in production. Published and
+// draft entries alike stay hidden until this is true.
+// TODO(petar): set to true to bring the Work section back.
+const showWork = false;
+
 // Drafts are visible while developing, never in a production build.
 const showDrafts = process.env.NODE_ENV === "development";
 
-/** The entries the site may show: published ones (plus drafts in dev). */
-export const visibleWork: WorkEntry[] = work.filter(
-  (entry) => entry.published || showDrafts,
-);
+/**
+ * The entries the site may show: published ones (plus drafts in dev), and
+ * none while the section is switched off.
+ */
+export const visibleWork: WorkEntry[] = showWork
+  ? work.filter((entry) => entry.published || showDrafts)
+  : [];
 
 export function getWork(slug: string): WorkEntry | undefined {
   return visibleWork.find((entry) => entry.slug === slug);
