@@ -132,6 +132,17 @@ body {
   // A cell painted in the Grid Paint frame lands like a stamp: it grows
   // from this scale to full size, fading in, over --duration-press.
   --stamp-scale: 0.6;
+  // Cleared, the frame flips every cell like a flip clock, top to bottom: a
+  // cell's top half falls to its middle over --duration-flap, and its back
+  // lands over the bottom half in another. The flips take
+  // --duration-clear-sweep to travel the frame's height. The two halves
+  // are one turn at an even speed as seen head-on: a flap's height is the
+  // cosine of its angle, the sine ease-in as it falls and the sine
+  // ease-out as it lands.
+  --duration-flap: 150ms;
+  --duration-clear-sweep: 360ms;
+  --ease-flap-fall: cubic-bezier(0.12, 0, 0.39, 0);
+  --ease-flap-land: cubic-bezier(0.61, 1, 0.88, 1);
 
   // Focus ring: one indicator for every focusable element, in the heading
   // color of the current theme — 10.9:1 on the light page, 16.6:1 on the

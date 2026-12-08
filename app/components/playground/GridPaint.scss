@@ -84,6 +84,112 @@ $preview-opacity: 0.4;
   }
 }
 
+// Clearing flips every cell like a flip clock's card, top to bottom, each
+// --flip-at of the way down the sweep. The top half falls to the cut, then
+// the card's back lands over the bottom half, which shows the old face
+// until it is covered. The grid lines stay put over it all. A flap takes
+// a shade as it turns from the light, deepest edge-on, so a bare cell
+// shows its flip too. Landed, the cell is gone, leaving the frame under
+// it. Without motion the frame just empties.
+.grid-paint-flip {
+  --flip-delay: calc(var(--flip-at) * var(--duration-clear-sweep));
+
+  @media (prefers-reduced-motion: no-preference) {
+    animation: grid-paint-landed 0s calc(
+        var(--flip-delay) + 2 * var(--duration-flap)
+      ) forwards;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    display: none;
+  }
+}
+
+.grid-paint-flap-fall,
+.grid-paint-flap-land {
+  transform-box: fill-box;
+}
+
+.grid-paint-flap-fall {
+  fill: var(--flap-face, var(--surface-raised));
+  transform-origin: center bottom;
+
+  @media (prefers-reduced-motion: no-preference) {
+    animation: grid-paint-flap-fall var(--duration-flap) var(--ease-flap-fall)
+      var(--flip-delay) both;
+  }
+}
+
+.grid-paint-flap-under {
+  fill: var(--flap-face);
+}
+
+.grid-paint-flap-land {
+  fill: var(--surface-raised);
+  transform-origin: center top;
+
+  @media (prefers-reduced-motion: no-preference) {
+    animation: grid-paint-flap-land var(--duration-flap) var(--ease-flap-land)
+      calc(var(--flip-delay) + var(--duration-flap)) both;
+  }
+}
+
+// The shade turns with its flap: it deepens as the top half falls, and
+// lifts as the back lands.
+.grid-paint-flap-shade {
+  fill: var(--paint-flap-shade);
+}
+
+.grid-paint-flap-fall.grid-paint-flap-shade {
+  @media (prefers-reduced-motion: no-preference) {
+    animation:
+      grid-paint-flap-fall var(--duration-flap) var(--ease-flap-fall)
+        var(--flip-delay) both,
+      grid-paint-flap-darken var(--duration-flap) var(--ease-flap-fall)
+        var(--flip-delay) both;
+  }
+}
+
+.grid-paint-flap-land.grid-paint-flap-shade {
+  @media (prefers-reduced-motion: no-preference) {
+    animation:
+      grid-paint-flap-land var(--duration-flap) var(--ease-flap-land)
+        calc(var(--flip-delay) + var(--duration-flap)) both,
+      grid-paint-flap-lighten var(--duration-flap) var(--ease-flap-land)
+        calc(var(--flip-delay) + var(--duration-flap)) both;
+  }
+}
+
+@keyframes grid-paint-flap-darken {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes grid-paint-flap-lighten {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes grid-paint-flap-fall {
+  to {
+    transform: scaleY(0);
+  }
+}
+
+@keyframes grid-paint-flap-land {
+  from {
+    transform: scaleY(0);
+  }
+}
+
+@keyframes grid-paint-landed {
+  to {
+    opacity: 0;
+  }
+}
+
 .grid-paint-preview {
   opacity: $preview-opacity;
 

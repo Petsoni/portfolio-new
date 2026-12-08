@@ -118,6 +118,9 @@ $tactile-none: 0 1px 1px transparent, 0 2px 1px transparent,
   --paint-blue: #{$blue-500};
   --paint-pink: #{$pink-500};
   --paint-custom: #{$teal-500};
+  // The shade a cell takes as it flips edge-on to the light, when the frame
+  // is cleared: deep enough to show a bare cell turning on its canvas.
+  --paint-flap-shade: #{rgba($black, 0.2)};
 }
 
 @mixin dark {
@@ -174,6 +177,8 @@ $tactile-none: 0 1px 1px transparent, 0 2px 1px transparent,
   --satin-border: #{$gray-100};
   --satin-ink: #{$gray-950};
   --shadow-satin-pressed: inset 0 1px 3px #{rgba($black, 0.2)};
+
+  --paint-flap-shade: #{rgba($black, 0.5)};
 }
 
 @media (prefers-color-scheme: dark) {

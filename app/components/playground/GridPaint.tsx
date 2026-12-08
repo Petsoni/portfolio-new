@@ -7,6 +7,8 @@ import ShowcaseStage from "./ShowcaseStage";
 import VariantSwitcher from "./VariantSwitcher";
 import {
   FRAME,
+  cellHalves,
+  cellRows,
   cursorCell,
   getTiling,
   inFrame,
@@ -225,6 +227,61 @@ const INITIAL_STATE: State = {
   strokeBase: null,
 };
 
+// --- Clearing: every cell flips, like a flip clock. ----------------------
+
+/** A cleared frame, drawn flipping until its last row has landed. */
+interface Flip {
+  id: number;
+  /** The picture cleared: an undo that brings it back stops the flip. */
+  painting: Painting;
+  /**
+   * Every cell, cut in halves, in rows top to bottom. A row's cells flip
+   * as one, so each part is one path: the falling top halves and the paint
+   * under them one per color (`undefined` for the bare cells), the landing
+   * backs one for all, and the shade on each, `tops` and `land`, too. A
+   * row flips `at` of the sweep after the top one: how far below it it
+   * sits, as a share of the frame, so the flip travels at one speed at
+   * every density.
+   */
+  rows: {
+    at: number;
+    falls: [fill: string | undefined, path: string][];
+    under: [fill: string, path: string][];
+    tops: string;
+    land: string;
+  }[];
+}
+
+function flipOf(id: number, tiling: Tiling, painting: Painting): Flip {
+  const rows = cellRows(tiling);
+  const top = rows[0][0].center[1];
+  return {
+    id,
+    painting,
+    rows: rows.map((cells) => {
+      const falls = new Map<string | undefined, string>();
+      const under = new Map<string, string>();
+      let tops = "";
+      let land = "";
+      for (const cell of cells) {
+        const halves = cellHalves(cell);
+        const fill = painting[cell.key];
+        falls.set(fill, (falls.get(fill) ?? "") + halves.top);
+        if (fill) under.set(fill, (under.get(fill) ?? "") + halves.bottom);
+        tops += halves.top;
+        land += halves.bottom;
+      }
+      return {
+        at: (cells[0].center[1] - top) / FRAME,
+        falls: [...falls],
+        under: [...under],
+        tops,
+        land,
+      };
+    }),
+  };
+}
+
 // --- Input. ---------------------------------------------------------------
 
 // PointerEvent.button: the primary button paints with the tool; the
@@ -299,6 +356,8 @@ function GridPaint() {
   const [hover, setHover] = useState<string | null>(null);
   const [cursor, setCursor] = useState<Point | null>(null);
   const [announcement, setAnnouncement] = useState("");
+  const [flips, setFlips] = useState<Flip[]>([]);
+  const flipCount = useRef(0);
 
   const frameRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -449,6 +508,8 @@ function GridPaint() {
     setHover(null);
     // The cursor stays where it was, on the new grid's cell there.
     if (cursor) setCursor(next.cell(cursorCell(next, cursor))!.anchor);
+    // The grid swaps at once, and a turn drawn on the old one goes with it.
+    setFlips((current) => (current.length ? [] : current));
     dispatch({ type: "grid", grid });
   };
 
@@ -467,7 +528,12 @@ function GridPaint() {
   };
 
   const undo = () => {
-    if (!state.history.length) return;
+    const previous = state.history.at(-1);
+    if (!previous) return;
+    // A cleared picture brought back mid-turn lands afresh, not over itself.
+    setFlips((current) =>
+      current.filter((flip) => flip.painting !== previous.painting),
+    );
     dispatch({ type: "undo" });
     setAnnouncement("Undone");
   };
@@ -479,6 +545,10 @@ function GridPaint() {
 
   const onClear = (event: React.MouseEvent<HTMLButtonElement>) => {
     handOffFocus(event.currentTarget);
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const flip = flipOf(++flipCount.current, tiling, state.painting);
+      setFlips((current) => [...current, flip]);
+    }
     dispatch({ type: "clear" });
     setAnnouncement("Frame cleared");
   };
@@ -529,6 +599,56 @@ function GridPaint() {
     () => <path className="grid-paint-lines" d={tiling.linesPath} />,
     [tiling],
   );
+  // Under the paint, so a stroke made mid-flip lands on top of it.
+  const flipping = useMemo(
+    () =>
+      flips.map(({ id, rows }) => (
+        <g
+          key={id}
+          onAnimationEnd={(event) => {
+            // The rows run top to bottom: the last one landed ends it.
+            if (event.target === event.currentTarget.lastElementChild) {
+              setFlips((current) => current.filter((flip) => flip.id !== id));
+            }
+          }}
+        >
+          {rows.map(({ at, falls, under, tops, land }, index) => (
+            <g
+              key={index}
+              className="grid-paint-flip"
+              style={{ "--flip-at": at } as React.CSSProperties}
+            >
+              {under.map(([fill, path]) => (
+                <path
+                  key={fill}
+                  className="grid-paint-flap-under"
+                  d={path}
+                  style={{ "--flap-face": fill } as React.CSSProperties}
+                />
+              ))}
+              {falls.map(([fill, path]) => (
+                <path
+                  key={fill ?? ""}
+                  className="grid-paint-flap-fall"
+                  d={path}
+                  style={{ "--flap-face": fill } as React.CSSProperties}
+                />
+              ))}
+              <path
+                className="grid-paint-flap-fall grid-paint-flap-shade"
+                d={tops}
+              />
+              <path className="grid-paint-flap-land" d={land} />
+              <path
+                className="grid-paint-flap-land grid-paint-flap-shade"
+                d={land}
+              />
+            </g>
+          ))}
+        </g>
+      )),
+    [flips],
+  );
   const hovered = hover ? tiling.cell(hover) : undefined;
 
   return (
@@ -557,6 +677,7 @@ function GridPaint() {
             aria-hidden="true"
             focusable="false"
           >
+            {flipping}
             {cells}
             {lines}
             {hovered && (
