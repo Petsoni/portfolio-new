@@ -227,54 +227,51 @@ const INITIAL_STATE: State = {
   strokeBase: null,
 };
 
-// --- Clearing: every cell turns over. --------------------------------------
+// --- Clearing: the paint evaporates. --------------------------------------
 
-/** A cleared frame, drawn turning over until its last row has landed. */
-interface Flip {
+/** A cleared picture, drawn evaporating until its last colour is gone. */
+interface Clearing {
   id: number;
-  /** The picture cleared: an undo that brings it back stops the flip. */
+  /** The picture cleared: an undo that brings it back stops it. */
   painting: Painting;
-  /** How many rows, from the top, have turned their old face away. */
-  turned: number;
   /**
-   * Every cell, in rows top to bottom. A row's cells turn over as one, so
-   * each part is one path: the old faces one per color (`undefined` for the
-   * bare cells), and `cells`, every cell's outline, for the blank back and
-   * the shade on either side; `painted` keys its painted cells. A row turns
-   * `at` of the sweep after the top one: how far below it it sits, as a
-   * share of the frame, so the turn travels at one speed at every density.
+   * Its painted cells, row by row from the top: one path per colour in a
+   * row, so even a full fine grid is a few hundred paths, and the faint
+   * lines between them (`joints`, each with the lower of its two cells), so
+   * they go with the colour rather than before it. A row goes `at` of the
+   * sweep after the top one: how far below it it sits, as a share of the
+   * frame, so the sweep travels at one speed at every density.
    */
-  rows: {
-    at: number;
-    painted: string[];
-    faces: [fill: string | undefined, path: string][];
-    cells: string;
-  }[];
+  rows: { at: number; patches: [fill: string, path: string][]; joints: string }[];
 }
 
-function flipOf(id: number, tiling: Tiling, painting: Painting): Flip {
-  const rows = cellRows(tiling);
-  const top = rows[0][0].center[1];
+function clearingOf(id: number, tiling: Tiling, painting: Painting): Clearing {
+  const rows = cellRows(tiling)
+    .map((row) => row.filter((cell) => painting[cell.key]))
+    .filter((row) => row.length);
+  const rowOf = new Map(
+    rows.flatMap((row, index) => row.map((cell) => [cell.key, index] as const)),
+  );
+  const joints = rows.map(() => "");
+  for (const { path, cells } of tiling.edges) {
+    if (cells.length === 2 && cells.every((key) => rowOf.has(key))) {
+      joints[Math.max(...cells.map((key) => rowOf.get(key)!))] += path;
+    }
+  }
+  const top = rows[0]?.[0].center[1] ?? 0;
   return {
     id,
     painting,
-    turned: 0,
-    rows: rows.map((row) => {
-      const faces = new Map<string | undefined, string>();
-      const painted: string[] = [];
-      let cells = "";
+    rows: rows.map((row, index) => {
+      const patches = new Map<string, string>();
       for (const cell of row) {
-        const path = cellPath(cell);
         const fill = painting[cell.key];
-        faces.set(fill, (faces.get(fill) ?? "") + path);
-        if (fill) painted.push(cell.key);
-        cells += path;
+        patches.set(fill, (patches.get(fill) ?? "") + cellPath(cell));
       }
       return {
         at: (row[0].center[1] - top) / FRAME,
-        painted,
-        faces: [...faces],
-        cells,
+        patches: [...patches],
+        joints: joints[index],
       };
     }),
   };
@@ -354,8 +351,8 @@ function GridPaint() {
   const [hover, setHover] = useState<string | null>(null);
   const [cursor, setCursor] = useState<Point | null>(null);
   const [announcement, setAnnouncement] = useState("");
-  const [flips, setFlips] = useState<Flip[]>([]);
-  const flipCount = useRef(0);
+  const [clearings, setClearings] = useState<Clearing[]>([]);
+  const clearCount = useRef(0);
 
   const frameRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -506,8 +503,8 @@ function GridPaint() {
     setHover(null);
     // The cursor stays where it was, on the new grid's cell there.
     if (cursor) setCursor(next.cell(cursorCell(next, cursor))!.anchor);
-    // The grid swaps at once, and a turn drawn on the old one goes with it.
-    setFlips((current) => (current.length ? [] : current));
+    // The grid swaps at once, and colour drawn on the old one goes with it.
+    setClearings((current) => (current.length ? [] : current));
     dispatch({ type: "grid", grid });
   };
 
@@ -528,9 +525,10 @@ function GridPaint() {
   const undo = () => {
     const previous = state.history.at(-1);
     if (!previous) return;
-    // A cleared picture brought back mid-turn lands afresh, not over itself.
-    setFlips((current) =>
-      current.filter((flip) => flip.painting !== previous.painting),
+    // A cleared picture brought back mid-evaporation lands afresh, not over
+    // itself.
+    setClearings((current) =>
+      current.filter((clearing) => clearing.painting !== previous.painting),
     );
     dispatch({ type: "undo" });
     setAnnouncement("Undone");
@@ -544,8 +542,10 @@ function GridPaint() {
   const onClear = (event: React.MouseEvent<HTMLButtonElement>) => {
     handOffFocus(event.currentTarget);
     if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      const flip = flipOf(++flipCount.current, tiling, state.painting);
-      setFlips((current) => [...current, flip]);
+      const clearing = clearingOf(++clearCount.current, tiling, state.painting);
+      if (clearing.rows.length) {
+        setClearings((current) => [...current, clearing]);
+      }
     }
     dispatch({ type: "clear" });
     setAnnouncement("Frame cleared");
@@ -594,21 +594,12 @@ function GridPaint() {
     [gridId, state.painting, tiling],
   );
   // A line between two painted cells is drawn fainter than one with a bare
-  // cell beside it, so a painted patch reads as one. A cleared picture's
-  // cells count as painted until their row has turned edge-on, so its
-  // lines hold while its paint shows.
+  // cell beside it, so a painted patch reads as one.
   const lines = useMemo(() => {
-    const turning = new Set(
-      flips.flatMap((flip) =>
-        flip.rows.slice(flip.turned).flatMap((row) => row.painted),
-      ),
-    );
-    const painted = (key: string) =>
-      Boolean(state.painting[key]) || turning.has(key);
     let open = "";
     let joined = "";
     for (const { path, cells: sides } of tiling.edges) {
-      if (sides.length === 2 && sides.every(painted)) {
+      if (sides.length === 2 && sides.every((key) => state.painting[key])) {
         joined += path;
       } else {
         open += path;
@@ -620,62 +611,46 @@ function GridPaint() {
         <path className="grid-paint-lines grid-paint-lines-joined" d={joined} />
       </>
     );
-  }, [flips, state.painting, tiling]);
-  // Under the paint, so a stroke made mid-flip lands on top of it.
-  const flipping = useMemo(
+  }, [state.painting, tiling]);
+  // Over the grid lines: they show through as the colour goes, already at
+  // the strength the cleared frame draws them.
+  const evaporating = useMemo(
     () =>
-      flips.map(({ id, rows }) => (
+      clearings.map(({ id, rows }) => (
         <g
           key={id}
           onAnimationEnd={(event) => {
-            const target = event.target as Element;
-            const rowGroups = Array.from(event.currentTarget.children);
-            // A row's own animation ends as it lands; the rows run top to
-            // bottom, so the last one landed ends the flip.
-            if (rowGroups.indexOf(target) === rowGroups.length - 1) {
-              setFlips((current) => current.filter((flip) => flip.id !== id));
-              return;
+            // The rows run top to bottom: the last one gone ends it.
+            if (event.target === event.currentTarget.lastElementChild) {
+              setClearings((current) =>
+                current.filter((clearing) => clearing.id !== id),
+              );
             }
-            // A front ends edge-on: its row's old face has turned away.
-            if (!target.classList.contains("grid-paint-flip-front")) return;
-            const row = rowGroups.indexOf(target.parentElement!);
-            setFlips((current) =>
-              current.some((flip) => flip.id === id && flip.turned <= row)
-                ? current.map((flip) =>
-                    flip.id === id ? { ...flip, turned: row + 1 } : flip,
-                  )
-                : current,
-            );
           }}
         >
-          {rows.map(({ at, faces, cells: rowCells }, index) => (
+          {rows.map(({ at, patches, joints }, index) => (
             <g
               key={index}
-              className="grid-paint-flip"
-              style={{ "--flip-at": at } as React.CSSProperties}
+              className="grid-paint-evaporate"
+              style={{ "--evaporate-at": at } as React.CSSProperties}
             >
-              {faces.map(([fill, path]) => (
+              {patches.map(([fill, path]) => (
                 <path
-                  key={fill ?? ""}
-                  className="grid-paint-flip-front"
+                  key={fill}
+                  className="grid-paint-evaporate-colour"
                   d={path}
-                  style={{ "--flip-face": fill } as React.CSSProperties}
+                  fill={fill}
                 />
               ))}
               <path
-                className="grid-paint-flip-front grid-paint-flip-shade"
-                d={rowCells}
-              />
-              <path className="grid-paint-flip-back" d={rowCells} />
-              <path
-                className="grid-paint-flip-back grid-paint-flip-shade"
-                d={rowCells}
+                className="grid-paint-lines grid-paint-lines-joined"
+                d={joints}
               />
             </g>
           ))}
         </g>
       )),
-    [flips],
+    [clearings],
   );
   const hovered = hover ? tiling.cell(hover) : undefined;
 
@@ -705,9 +680,9 @@ function GridPaint() {
             aria-hidden="true"
             focusable="false"
           >
-            {flipping}
             {cells}
             {lines}
+            {evaporating}
             {hovered && (
               <polygon
                 className="grid-paint-preview"

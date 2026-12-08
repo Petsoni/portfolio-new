@@ -338,9 +338,8 @@ export function cellPath(cell: Cell): string {
 }
 
 /**
- * The cells in rows whose centres sit at one height, top to bottom. A
- * row's cells share their top and bottom, so they share their middle too:
- * they can turn over about it as one.
+ * The cells in rows whose centres sit at one height, top to bottom: a
+ * row's cells share their top and bottom, so they can move as one.
  */
 export function cellRows(tiling: Tiling): Cell[][] {
   const rows = new Map<number, Cell[]>();

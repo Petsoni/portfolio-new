@@ -92,104 +92,42 @@ $joined-line-opacity: 0.3;
   }
 }
 
-// Clearing turns every cell over, top to bottom, each --flip-at of the way
-// down the sweep. The whole cell turns about its middle: its face turns
-// edge-on, then its blank back comes round face-on, while the grid holds
-// still round it. It takes a shade as it turns from the light, deepest
-// edge-on, so a bare cell shows its turn too. Landed, the cell is gone,
-// leaving the frame under it. Without motion the frame just empties.
-.grid-paint-flip {
-  --flip-delay: calc(var(--flip-at) * var(--duration-clear-sweep));
+// A cleared picture evaporates, top to bottom like a sheet: a row's colour
+// fades as it rises --evaporate-rise of its height, over
+// --duration-evaporate, --evaporate-at of the way down the sweep. The faint
+// lines between its cells fade with it, where they are. Without motion the
+// frame just empties, so the colour only shows while it goes.
+.grid-paint-evaporate {
+  --evaporate-delay: calc(var(--evaporate-at) * var(--duration-clear-sweep));
+  opacity: 0;
 
   @media (prefers-reduced-motion: no-preference) {
-    animation: grid-paint-landed 0s calc(
-        var(--flip-delay) + 2 * var(--duration-flip-turn)
-      ) forwards;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    display: none;
+    animation: grid-paint-evaporate-fade var(--duration-evaporate)
+      var(--ease-evaporate) var(--evaporate-delay) both;
   }
 }
 
-.grid-paint-flip-front,
-.grid-paint-flip-back {
+.grid-paint-evaporate-colour {
   transform-box: fill-box;
-  transform-origin: center;
-}
-
-.grid-paint-flip-front {
-  fill: var(--flip-face, var(--surface-raised));
 
   @media (prefers-reduced-motion: no-preference) {
-    animation: grid-paint-turn-away var(--duration-flip-turn)
-      var(--ease-flip-away) var(--flip-delay) both;
+    animation: grid-paint-evaporate-rise var(--duration-evaporate)
+      var(--ease-evaporate) var(--evaporate-delay) both;
   }
 }
 
-.grid-paint-flip-back {
-  fill: var(--surface-raised);
-
-  @media (prefers-reduced-motion: no-preference) {
-    animation: grid-paint-turn-back var(--duration-flip-turn)
-      var(--ease-flip-back) calc(var(--flip-delay) + var(--duration-flip-turn))
-      both;
-  }
-}
-
-// The shade turns with the cell: it deepens as the face turns away, and
-// lifts as the back comes round.
-.grid-paint-flip-front.grid-paint-flip-shade {
-  fill: var(--paint-flip-shade);
-
-  @media (prefers-reduced-motion: no-preference) {
-    animation:
-      grid-paint-turn-away var(--duration-flip-turn) var(--ease-flip-away)
-        var(--flip-delay) both,
-      grid-paint-darken var(--duration-flip-turn) var(--ease-flip-away)
-        var(--flip-delay) both;
-  }
-}
-
-.grid-paint-flip-back.grid-paint-flip-shade {
-  fill: var(--paint-flip-shade);
-
-  @media (prefers-reduced-motion: no-preference) {
-    animation:
-      grid-paint-turn-back var(--duration-flip-turn) var(--ease-flip-back)
-        calc(var(--flip-delay) + var(--duration-flip-turn)) both,
-      grid-paint-lighten var(--duration-flip-turn) var(--ease-flip-back)
-        calc(var(--flip-delay) + var(--duration-flip-turn)) both;
-  }
-}
-
-@keyframes grid-paint-turn-away {
-  to {
-    transform: scaleY(0);
-  }
-}
-
-@keyframes grid-paint-turn-back {
+@keyframes grid-paint-evaporate-fade {
   from {
-    transform: scaleY(0);
+    opacity: 1;
   }
-}
-
-@keyframes grid-paint-darken {
-  from {
-    opacity: 0;
-  }
-}
-
-@keyframes grid-paint-lighten {
   to {
     opacity: 0;
   }
 }
 
-@keyframes grid-paint-landed {
+@keyframes grid-paint-evaporate-rise {
   to {
-    opacity: 0;
+    transform: translateY(calc(-1 * var(--evaporate-rise)));
   }
 }
 
