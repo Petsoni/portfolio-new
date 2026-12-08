@@ -332,59 +332,15 @@ export function shapeGlyph(shape: Shape, box: number): string {
     .join(" ");
 }
 
-// Points closer than this, in viewBox units, are one point: a hexagon's or
-// a diamond's side corners sit on its middle line, give or take rounding.
-const EPSILON = 1e-6;
-
-/**
- * One side of a convex polygon cut along the line y = cut: `above` keeps
- * the part over it. The two points on the cut come out last and first, so
- * the side's outline runs from one end of the cut round to the other.
- */
-function sideOf(points: Point[], cut: number, above: boolean): Point[] {
-  const inside = ([, y]: Point) => (above ? cut - y : y - cut) >= -EPSILON;
-  const out: Point[] = [];
-  points.forEach((current, index) => {
-    const previous = points.at(index - 1)!;
-    if (inside(current) !== inside(previous)) {
-      const t = (cut - previous[1]) / (current[1] - previous[1]);
-      out.push([previous[0] + (current[0] - previous[0]) * t, cut]);
-    }
-    if (inside(current)) out.push(current);
-  });
-  const side = out.filter((point, index) => {
-    const previous = out.at(index - 1)!;
-    return Math.hypot(point[0] - previous[0], point[1] - previous[1]) > EPSILON;
-  });
-  // Start just after the cut, so the outline ends on its other end.
-  const onCut = (point: Point) => Math.abs(point[1] - cut) <= EPSILON;
-  const last = side.findIndex(
-    (point, index) => onCut(point) && onCut(side[(index + 1) % side.length]),
-  );
-  return [...side.slice(last + 1), ...side.slice(0, last + 1)];
-}
-
-/**
- * A cell cut across its middle, the way a flip clock's card is. Each half
- * is an SVG path that starts and ends on the cut and is left open: it
- * fills whole, but a stroke draws only its outer edges, never the cut.
- */
-export function cellHalves(cell: Cell): { top: string; bottom: string } {
-  const ys = cell.points.map(([, y]) => y);
-  const cut = (Math.min(...ys) + Math.max(...ys)) / 2;
-  const path = (points: Point[]) =>
-    points
-      .map(([x, y], index) => `${index ? "L" : "M"}${round(x)},${round(y)}`)
-      .join("");
-  return {
-    top: path(sideOf(cell.points, cut, true)),
-    bottom: path(sideOf(cell.points, cut, false)),
-  };
+/** A cell's outline as an SVG path, to join with other cells' into one. */
+export function cellPath(cell: Cell): string {
+  return `M${cell.svgPoints.replaceAll(" ", "L")}Z`;
 }
 
 /**
  * The cells in rows whose centres sit at one height, top to bottom. A
- * row's cells share their top and bottom, so they share their middle too.
+ * row's cells share their top and bottom, so they share their middle too:
+ * they can turn over about it as one.
  */
 export function cellRows(tiling: Tiling): Cell[][] {
   const rows = new Map<number, Cell[]>();

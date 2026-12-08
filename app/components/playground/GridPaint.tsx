@@ -7,7 +7,7 @@ import ShowcaseStage from "./ShowcaseStage";
 import VariantSwitcher from "./VariantSwitcher";
 import {
   FRAME,
-  cellHalves,
+  cellPath,
   cellRows,
   cursorCell,
   getTiling,
@@ -227,31 +227,28 @@ const INITIAL_STATE: State = {
   strokeBase: null,
 };
 
-// --- Clearing: every cell flips, like a flip clock. ----------------------
+// --- Clearing: every cell turns over. --------------------------------------
 
-/** A cleared frame, drawn flipping until its last row has landed. */
+/** A cleared frame, drawn turning over until its last row has landed. */
 interface Flip {
   id: number;
   /** The picture cleared: an undo that brings it back stops the flip. */
   painting: Painting;
-  /** How many rows, from the top, have landed. */
-  landed: number;
+  /** How many rows, from the top, have turned their old face away. */
+  turned: number;
   /**
-   * Every cell, cut in halves, in rows top to bottom. A row's cells flip
-   * as one, so each part is one path: the falling top halves and the paint
-   * under them one per color (`undefined` for the bare cells), the landing
-   * backs one for all, and the shade on each, `tops` and `land`, too;
-   * `painted` keys its painted cells. A row flips `at` of the sweep after
-   * the top one: how far below it it sits, as a share of the frame, so the
-   * flip travels at one speed at every density.
+   * Every cell, in rows top to bottom. A row's cells turn over as one, so
+   * each part is one path: the old faces one per color (`undefined` for the
+   * bare cells), and `cells`, every cell's outline, for the blank back and
+   * the shade on either side; `painted` keys its painted cells. A row turns
+   * `at` of the sweep after the top one: how far below it it sits, as a
+   * share of the frame, so the turn travels at one speed at every density.
    */
   rows: {
     at: number;
     painted: string[];
-    falls: [fill: string | undefined, path: string][];
-    under: [fill: string, path: string][];
-    tops: string;
-    land: string;
+    faces: [fill: string | undefined, path: string][];
+    cells: string;
   }[];
 }
 
@@ -261,31 +258,23 @@ function flipOf(id: number, tiling: Tiling, painting: Painting): Flip {
   return {
     id,
     painting,
-    landed: 0,
-    rows: rows.map((cells) => {
-      const falls = new Map<string | undefined, string>();
-      const under = new Map<string, string>();
+    turned: 0,
+    rows: rows.map((row) => {
+      const faces = new Map<string | undefined, string>();
       const painted: string[] = [];
-      let tops = "";
-      let land = "";
-      for (const cell of cells) {
-        const halves = cellHalves(cell);
+      let cells = "";
+      for (const cell of row) {
+        const path = cellPath(cell);
         const fill = painting[cell.key];
-        falls.set(fill, (falls.get(fill) ?? "") + halves.top);
-        if (fill) {
-          under.set(fill, (under.get(fill) ?? "") + halves.bottom);
-          painted.push(cell.key);
-        }
-        tops += halves.top;
-        land += halves.bottom;
+        faces.set(fill, (faces.get(fill) ?? "") + path);
+        if (fill) painted.push(cell.key);
+        cells += path;
       }
       return {
-        at: (cells[0].center[1] - top) / FRAME,
+        at: (row[0].center[1] - top) / FRAME,
         painted,
-        falls: [...falls],
-        under: [...under],
-        tops,
-        land,
+        faces: [...faces],
+        cells,
       };
     }),
   };
@@ -606,12 +595,12 @@ function GridPaint() {
   );
   // A line between two painted cells is drawn fainter than one with a bare
   // cell beside it, so a painted patch reads as one. A cleared picture's
-  // cells count as painted until their row lands, so its lines hold while
-  // it flips.
+  // cells count as painted until their row has turned edge-on, so its
+  // lines hold while its paint shows.
   const lines = useMemo(() => {
     const turning = new Set(
       flips.flatMap((flip) =>
-        flip.rows.slice(flip.landed).flatMap((row) => row.painted),
+        flip.rows.slice(flip.turned).flatMap((row) => row.painted),
       ),
     );
     const painted = (key: string) =>
@@ -639,52 +628,48 @@ function GridPaint() {
         <g
           key={id}
           onAnimationEnd={(event) => {
-            // A row lands as its group's own animation ends (a flap's end
-            // is not a landing). The rows run top to bottom, so the last
-            // one landed ends the flip.
-            const row = Array.from(event.currentTarget.children).indexOf(
-              event.target as Element,
-            );
-            if (row < 0) return;
+            const target = event.target as Element;
+            const rowGroups = Array.from(event.currentTarget.children);
+            // A row's own animation ends as it lands; the rows run top to
+            // bottom, so the last one landed ends the flip.
+            if (rowGroups.indexOf(target) === rowGroups.length - 1) {
+              setFlips((current) => current.filter((flip) => flip.id !== id));
+              return;
+            }
+            // A front ends edge-on: its row's old face has turned away.
+            if (!target.classList.contains("grid-paint-flip-front")) return;
+            const row = rowGroups.indexOf(target.parentElement!);
             setFlips((current) =>
-              current.flatMap((flip) => {
-                if (flip.id !== id) return [flip];
-                if (row === flip.rows.length - 1) return [];
-                return [{ ...flip, landed: Math.max(flip.landed, row + 1) }];
-              }),
+              current.some((flip) => flip.id === id && flip.turned <= row)
+                ? current.map((flip) =>
+                    flip.id === id ? { ...flip, turned: row + 1 } : flip,
+                  )
+                : current,
             );
           }}
         >
-          {rows.map(({ at, falls, under, tops, land }, index) => (
+          {rows.map(({ at, faces, cells: rowCells }, index) => (
             <g
               key={index}
               className="grid-paint-flip"
               style={{ "--flip-at": at } as React.CSSProperties}
             >
-              {under.map(([fill, path]) => (
-                <path
-                  key={fill}
-                  className="grid-paint-flap-under"
-                  d={path}
-                  style={{ "--flap-face": fill } as React.CSSProperties}
-                />
-              ))}
-              {falls.map(([fill, path]) => (
+              {faces.map(([fill, path]) => (
                 <path
                   key={fill ?? ""}
-                  className="grid-paint-flap-fall"
+                  className="grid-paint-flip-front"
                   d={path}
-                  style={{ "--flap-face": fill } as React.CSSProperties}
+                  style={{ "--flip-face": fill } as React.CSSProperties}
                 />
               ))}
               <path
-                className="grid-paint-flap-fall grid-paint-flap-shade"
-                d={tops}
+                className="grid-paint-flip-front grid-paint-flip-shade"
+                d={rowCells}
               />
-              <path className="grid-paint-flap-land" d={land} />
+              <path className="grid-paint-flip-back" d={rowCells} />
               <path
-                className="grid-paint-flap-land grid-paint-flap-shade"
-                d={land}
+                className="grid-paint-flip-back grid-paint-flip-shade"
+                d={rowCells}
               />
             </g>
           ))}
