@@ -70,11 +70,11 @@ import {
   readPalette,
   type Palette,
 } from "./palette";
+import ColorField from "./ColorField";
 import { BlendPicker, BrushPicker, type BrushPreviews } from "./Pickers";
 import { PosterRenderer } from "./renderer";
 import ShapeGlyph from "./ShapeGlyph";
 import { SHAPES, shapeLabel, type ShapeKind } from "./shapes";
-import Swatches from "./Swatches";
 import "./PosterStudio.scss";
 
 const item = playgroundItems.find((entry) => entry.id === "poster-studio")!;
@@ -361,8 +361,6 @@ function PosterStudio() {
     mode: "multiply",
   });
   const [shapeKind, setShapeKind] = useState<ShapeKind>("circle");
-  const [customPaint, setCustomPaint] = useState<string | null>(null);
-  const [customPaper, setCustomPaper] = useState<string | null>(null);
   const [palette, setPalette] = useState<Palette | null>(null);
   const [previews, setPreviews] = useState<BrushPreviews>({});
   const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
@@ -1159,6 +1157,10 @@ function PosterStudio() {
     else setShapeKind(shape);
   };
 
+  // A visit to a color picker is one step to undo, apart from the edits
+  // before and after it.
+  const settle = () => dispatch({ type: "settle" });
+
   /** Turns the selection about its frame's centre, as one step. */
   const turn = (degrees: number) => {
     if (!frame) return;
@@ -1256,11 +1258,21 @@ function PosterStudio() {
     takeImage(event.dataTransfer.files[0]);
   };
 
-  // Shortcuts anywhere in the studio: Cmd/Ctrl+Z undoes; D, S and V pick a
-  // tool, except while typing into a field.
+  // Shortcuts anywhere in the studio: Cmd/Ctrl+Z undoes, except in a text
+  // or number box, where it undoes the typing; D, S and V pick a tool,
+  // except while typing into a field.
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const key = event.key.toLowerCase();
-    if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && key === "z") {
+    const typing =
+      event.target instanceof HTMLInputElement &&
+      (event.target.type === "text" || event.target.type === "number");
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.shiftKey &&
+      !event.altKey &&
+      key === "z" &&
+      !typing
+    ) {
       event.preventDefault();
       undo();
       return;
@@ -1673,54 +1685,44 @@ function PosterStudio() {
               onChange={(mode) => changeInk({ mode })}
               onPreview={selection.length ? setPreview : undefined}
             />
-            <div className="poster-studio-field">
-              <span className="poster-studio-caption" aria-hidden="true">
-                Opacity
-              </span>
-              <Slider
-                label="Opacity"
-                value={shownInk.opacity * 100}
-                onChange={(opacity) => changeInk({ opacity: Math.round(opacity) / 100 })}
-                celebrate={false}
-              />
-            </div>
-            <Swatches
-              legend="Color"
+            <ColorField
+              label="Color"
+              value={shownInk.color}
+              onChange={(color) => changeInk({ color })}
+              opacity={shownInk.opacity}
+              onOpacityChange={(opacity) => changeInk({ opacity })}
+              swatchesLabel="Paints"
               swatches={PAINTS}
               token={paintToken}
               colors={palette?.paints ?? null}
-              value={shownInk.color}
-              customColor={customPaint}
-              customLabel="Custom color"
-              onPick={(color, custom) => {
-                if (custom) setCustomPaint(color);
-                changeInk({ color });
-              }}
+              onOpenChange={settle}
             />
           </Section>
         )}
 
         <Section title="Poster">
-          <VariantSwitcher
-            label="Format"
-            options={[...FORMATS]}
-            value={poster.format}
-            onChange={(format) => dispatch({ type: "format", format })}
-          />
-          <Swatches
-            legend="Paper"
+          <div className="poster-studio-field">
+            <span className="poster-studio-caption" aria-hidden="true">
+              Format
+            </span>
+            <VariantSwitcher
+              label="Format"
+              options={[...FORMATS]}
+              value={poster.format}
+              onChange={(format) => dispatch({ type: "format", format })}
+            />
+          </div>
+          <ColorField
+            label="Paper"
+            value={poster.paper}
+            onChange={(paper) => dispatch({ type: "paper", paper })}
+            swatchesLabel="Papers"
             swatches={PAPERS}
             token={paperToken}
             colors={palette?.papers ?? null}
-            value={poster.paper}
-            customColor={customPaper}
-            customLabel="Custom paper"
-            onPick={(paper, custom) => {
-              if (custom) setCustomPaper(paper);
-              dispatch({ type: "paper", paper });
-            }}
+            onOpenChange={settle}
           />
-          <div className="poster-studio-row">
+          <div className="poster-studio-row poster-studio-image-row">
             <input
               ref={fileRef}
               type="file"
@@ -1787,6 +1789,7 @@ function PosterStudio() {
           <Button
             variant="solid"
             icon={Download}
+            className="poster-studio-download"
             disabled={(empty && !poster.image) || !supported}
             isLoading={exporting}
             data-sound="send"

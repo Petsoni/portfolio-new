@@ -35,14 +35,27 @@ $marquee-fill-opacity: 0.08;
 // A centre guide shows at this strength until what moves sits on it.
 $guide-idle-opacity: 0.35;
 
-// A swatch: a dot in a tap-sized target; picked, a ring $ring-gap outside.
-$swatch-dot: 28px;
-$swatch-border: 1px;
+// The color field's chip, and the picker's swatches: squares rounded
+// concentric with the picker's corners inside its padding. A picked
+// swatch wears a ring $ring-gap outside its border.
+$chip-size: 20px;
+$chip-border: 1px;
+$chip-radius: calc(#{$panel-radius} - var(--space-3));
 $ring-gap: 2px;
 $ring-width: 2px;
-// The custom swatch's badge, and the plus in it.
-$badge-size: 16px;
-$badge-icon: 12px;
+// The picker: about Figma's width, the square across it this tall, the
+// hue and opacity strips and their thumbs, and its inputs as tall as the
+// eyedropper's circle. The eight paints share one row of swatches.
+$picker-width: 256px;
+$area-height: 160px;
+$area-thumb: 14px;
+$strip-height: 12px;
+$strip-thumb: 16px;
+$thumb-border: 2px;
+$picker-control-height: var(--icon-button-size);
+$picker-control-radius: calc(var(--radius-control) - var(--space-1));
+$swatch-columns: 8;
+$icon-size: 16px;
 
 // Brush previews keep the masks' 4 : 1 shape (PREVIEW_SIZE in the TSX).
 $preview-aspect: 4;
@@ -471,11 +484,14 @@ body:has(.poster-studio) {
   gap: var(--space-8);
 }
 
-// The site's sound and theme settings, which the header held.
+// The site's sound and theme settings, which the header held. Their
+// glyphs, not their boxes, meet the panel's top and right edges.
 .poster-studio-settings {
   display: flex;
   justify-content: flex-end;
   gap: var(--space-1);
+  margin-block-start: calc((#{$icon-size} - var(--icon-button-size)) / 2);
+  margin-inline-end: calc((#{$icon-size} - var(--icon-button-size)) / 2);
 }
 
 .poster-studio-section {
@@ -493,11 +509,18 @@ body:has(.poster-studio) {
   color: var(--ink-heading);
 }
 
+// The selection's card. Its tools' glyphs line up under the text, and the
+// space round them matches the space above the text: the buttons' tap
+// targets reach into the padding.
 .poster-studio-selection {
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-3) var(--space-2);
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-3) var(--space-1);
   border-radius: var(--radius-control);
   background: var(--surface-fill);
+
+  .poster-studio-row {
+    margin-inline-start: calc((#{$icon-size} - var(--tap-target)) / 2);
+  }
 }
 
 .poster-studio-selection-text {
@@ -508,6 +531,12 @@ body:has(.poster-studio) {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+}
+
+// Every control in the panel stands as tall as a tap target: the
+// switchers' options as well as the menus' triggers and the color fields.
+.poster-studio-panel .variant-switcher-option {
+  min-height: var(--tap-target);
 }
 
 .poster-studio-caption {
@@ -521,6 +550,15 @@ body:has(.poster-studio) {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
+}
+
+// The image's buttons span the panel, sharing it when there are two.
+.poster-studio-image-row {
+  gap: var(--space-2);
+
+  > .tactile-button {
+    flex: 1 1 0;
+  }
 }
 
 .poster-studio-error {
@@ -540,36 +578,348 @@ body:has(.poster-studio) {
   padding: var(--space-3) var(--space-4) var(--space-4);
   border-top: 1px solid var(--line-rule);
   background: var(--surface-raised);
+
+  // Remix and Clear share a row; Download takes the next, edge to edge.
+  > .tactile-button {
+    flex: 1 1 0;
+  }
+
+  > .poster-studio-download {
+    flex-basis: 100%;
+  }
 }
 
-// As many swatches to a row as fit. A legend here is the row's caption.
-.poster-studio-swatches {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, var(--tap-target));
-  gap: var(--space-1);
+// --- Color field and picker -------------------------------------------------
+
+// A legend is a fieldset's first line, not one of its flex items: it keeps
+// the field's caption gap with a margin.
+.poster-color-fieldset,
+.poster-color-swatches {
   min-inline-size: 0;
   margin: 0;
   padding: 0;
   border: 0;
 
-  .poster-studio-caption {
+  > .poster-studio-caption {
     margin-bottom: var(--space-2);
   }
 }
 
-.poster-studio-swatch {
+// Figma's fill field: the chip, the hex code, and the opacity after a
+// rule, in a bordered box like the slider's track. Its inputs' focus rings
+// are drawn inside them, so the box clips them to its corners.
+.poster-color-field {
+  display: flex;
+  align-items: stretch;
+  min-height: var(--tap-target);
+  overflow: hidden;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-control);
+  background: var(--surface-raised);
+  color: var(--ink-heading);
+  font-weight: 500;
+}
+
+// The color over a checkerboard, which shows through what isn't opaque.
+// It sits where the menus' text starts, and reaches for a tap target's
+// worth of field round it.
+.poster-color-chip {
   position: relative;
+  flex: none;
+  align-self: center;
+  width: $chip-size;
+  height: $chip-size;
+  margin-inline: var(--space-3) var(--space-1);
+  padding: 0;
+  border: $chip-border solid var(--line-border);
+  border-radius: $chip-radius;
+  background:
+    linear-gradient(var(--chip-fill, transparent), var(--chip-fill, transparent)),
+    var(--picker-checker);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+
+  &::before {
+    content: "";
+    position: absolute;
+    inset: calc((var(--tap-target) - #{$chip-size}) / -2) calc(-1 * var(--space-1))
+      calc((var(--tap-target) - #{$chip-size}) / -2) calc(-1 * var(--space-3));
+  }
+
+  &:disabled {
+    cursor: default;
+  }
+}
+
+// Boxes aren't in the site's body-size list (common.scss): they take the
+// body size here. iOS zooms the page into a box set under 16px, so on a
+// touch screen they take the lede's size instead.
+.poster-color-input,
+.poster-color-format-select {
+  font: inherit;
+  font-size: var(--text-body);
+  letter-spacing: var(--tracking-body);
+
+  @media (pointer: coarse) {
+    font-size: var(--text-lede);
+  }
+}
+
+.poster-color-input {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font-variant-numeric: tabular-nums;
+  // A number box without the spin buttons: the arrow keys step it.
+  appearance: textfield;
+
+  &::-webkit-inner-spin-button,
+  &::-webkit-outer-spin-button {
+    margin: 0;
+    appearance: none;
+  }
+
+  &:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: calc(var(--focus-ring-width) * -1);
+  }
+
+  &:disabled {
+    color: var(--ink-faint);
+  }
+}
+
+// The opacity: three digits and the sign, after a rule.
+.poster-color-percent {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding-inline-end: var(--space-3);
+  border-inline-start: 1px solid var(--line-subtle);
+  color: var(--ink-muted);
+
+  .poster-color-input {
+    flex: none;
+    align-self: stretch;
+    width: calc(3ch + var(--space-2) + var(--space-1));
+    padding-inline-end: var(--space-1);
+    color: var(--ink-heading);
+    text-align: end;
+  }
+}
+
+// The picker beside the panel: the menus' surface, as wide as Figma's.
+.poster-color-picker {
+  z-index: $menu-layer;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: $picker-width;
+  max-width: var(--radix-popover-content-available-width);
+  max-height: var(--radix-popover-content-available-height);
+  overflow-y: auto;
+  padding: var(--space-3);
+  border: 1px solid var(--line-subtle);
+  border-radius: $panel-radius;
+  background: var(--surface-fill);
+  box-shadow: var(--shadow-tactile);
+  transform-origin: var(--radix-popover-content-transform-origin);
+
+  &[data-state="open"] {
+    animation: poster-picker-in var(--duration-ui) var(--ease-out);
+  }
+
+  &[data-state="closed"] {
+    animation: poster-picker-out var(--duration-press) var(--ease-out);
+    pointer-events: none;
+  }
+}
+
+// Saturation across, brightness up, over the hue. The thumb rides on a
+// transform, measured in the square's own size.
+.poster-color-area {
+  position: relative;
+  flex: none;
+  container-type: size;
+  height: $area-height;
+  border-radius: $chip-radius;
+  background:
+    var(--picker-brightness),
+    var(--picker-saturation),
+    hsl(var(--hue) 100% 50%);
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+@mixin picker-thumb($size) {
+  box-sizing: border-box;
+  width: $size;
+  height: $size;
+  border: $thumb-border solid var(--picker-thumb);
+  border-radius: 50%;
+  background: var(--thumb-fill);
+  box-shadow: var(--picker-thumb-shadow);
+}
+
+.poster-color-area-thumb {
+  @include picker-thumb($area-thumb);
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: calc(#{$area-thumb} / -2);
+  transform: translate(
+    calc(var(--saturation) * 1cqw),
+    calc((100 - var(--brightness)) * 1cqh)
+  );
+  pointer-events: none;
+}
+
+// The eyedropper, where the browser has one, beside the strips; its
+// circle lines up with the square's edge.
+.poster-color-strips {
   display: grid;
-  place-items: center;
-  width: var(--tap-target);
-  height: var(--tap-target);
+  align-items: center;
+  row-gap: var(--space-3);
+
+  &:has(.poster-color-eyedropper) {
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: var(--space-2);
+  }
+
+  &:has(.poster-color-alpha) .poster-color-eyedropper {
+    grid-row: span 2;
+  }
+}
+
+.poster-color-eyedropper {
+  margin: calc(-1 * var(--ghost-inset));
+}
+
+.poster-color-strip {
+  grid-column: -2;
+  display: block;
+  width: 100%;
+  height: $strip-height;
+  margin: 0;
+  border-radius: calc(#{$strip-height} / 2);
+  background: var(--picker-spectrum);
+  appearance: none;
+  cursor: pointer;
+
+  &::-webkit-slider-thumb {
+    @include picker-thumb($strip-thumb);
+    appearance: none;
+  }
+
+  &::-moz-range-thumb {
+    @include picker-thumb($strip-thumb);
+  }
+
+  &:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+  }
+}
+
+.poster-color-alpha {
+  background:
+    linear-gradient(to right, transparent, var(--strip-color)),
+    var(--picker-checker);
+}
+
+.poster-color-values {
+  display: flex;
+  gap: var(--space-1);
+  height: $picker-control-height;
+}
+
+.poster-color-format {
+  position: relative;
+  display: flex;
+  flex: none;
+}
+
+.poster-color-format-select {
+  padding: 0 calc(var(--space-2) + #{$icon-size} + var(--space-1)) 0 var(--space-2);
+  border: 1px solid var(--line-subtle);
+  border-radius: $picker-control-radius;
+  background: var(--surface-raised);
+  color: var(--ink-heading);
+  font-weight: 500;
+  appearance: none;
+  cursor: pointer;
+}
+
+.poster-color-format-chevron {
+  position: absolute;
+  top: 50%;
+  right: var(--space-2);
+  color: var(--ink-muted);
+  pointer-events: none;
+  translate: 0 -50%;
+}
+
+// The values in one box, a rule between each.
+.poster-color-box {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line-subtle);
+  border-radius: $picker-control-radius;
+  background: var(--surface-raised);
+  color: var(--ink-heading);
+  font-weight: 500;
+
+  // RGB and HSL: three narrow cells, a number centred in each.
+  &:not([data-format="hex"]) > .poster-color-input {
+    padding-inline: var(--space-1);
+    text-align: center;
+  }
+
+  > .poster-color-input + .poster-color-input {
+    border-inline-start: 1px solid var(--line-subtle);
+  }
+
+  .poster-color-percent {
+    padding-inline-end: var(--space-2);
+  }
+
+  .poster-color-percent .poster-color-input {
+    width: calc(3ch + var(--space-2));
+    padding-inline-end: 0;
+  }
+}
+
+// The rule above the swatches runs the picker's full width.
+.poster-color-rule {
+  margin: 0 calc(-1 * var(--space-3));
+  border: 0;
+  border-top: 1px solid var(--line-rule);
+}
+
+.poster-color-swatch-grid {
+  display: grid;
+  grid-template-columns: repeat($swatch-columns, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.poster-color-swatch {
+  position: relative;
+  display: block;
+  aspect-ratio: 1;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
 
-// The real control, invisible over the whole target: a radio for a swatch,
-// the native color input for the custom one.
-.poster-studio-swatch-input {
+// The real control, invisible over the swatch.
+.poster-color-swatch-input {
   position: absolute;
   inset: 0;
   z-index: 1;
@@ -580,56 +930,35 @@ body:has(.poster-studio) {
   cursor: pointer;
 }
 
-.poster-studio-swatch-dot {
+.poster-color-swatch-chip {
   position: relative;
-  display: grid;
-  place-items: center;
-  width: $swatch-dot;
-  height: $swatch-dot;
-  // Chalk and cream need an edge on the light canvas, ink on the dark one.
-  border: $swatch-border solid var(--line-border);
-  border-radius: 50%;
+  display: block;
+  width: 100%;
+  height: 100%;
+  // Chalk and cream need an edge on the light surface, ink on the dark.
+  border: $chip-border solid var(--line-border);
+  border-radius: $chip-radius;
 
-  // The picked ring, cross-faded like the switcher's thumb. Its inset is
-  // from inside the dot's border.
+  // The picked ring, cross-faded like the switcher's thumb.
   &::after {
     content: "";
     position: absolute;
-    inset: -($swatch-border + $ring-gap + $ring-width);
+    inset: -($chip-border + $ring-gap + $ring-width);
     border: $ring-width solid var(--ink-heading);
-    border-radius: 50%;
+    border-radius: calc(#{$chip-radius} + #{$ring-gap + $ring-width});
     opacity: 0;
     transition: opacity var(--duration-ui) var(--ease-out);
   }
 }
 
-.poster-studio-swatch-input:checked + .poster-studio-swatch-dot::after,
-.poster-studio-swatch[data-selected] .poster-studio-swatch-dot::after {
+.poster-color-swatch-input:checked + .poster-color-swatch-chip::after {
   opacity: 1;
 }
 
-// The one focus ring, drawn round the dot just outside the picked ring.
-.poster-studio-swatch-input:focus-visible + .poster-studio-swatch-dot {
+// The one focus ring, just outside the picked ring.
+.poster-color-swatch-input:focus-visible + .poster-color-swatch-chip {
   outline: var(--focus-ring-width) solid var(--focus-ring-color);
   outline-offset: calc(#{$ring-gap + $ring-width} + var(--focus-ring-offset));
-}
-
-// A plus on the canvas color marks a custom swatch, legible on whatever
-// color it holds.
-.poster-studio-swatch-badge {
-  display: grid;
-  place-items: center;
-  width: $badge-size;
-  height: $badge-size;
-  border-radius: 50%;
-  background: var(--surface-raised);
-  color: var(--ink-heading);
-  box-shadow: var(--shadow-tactile);
-
-  svg {
-    width: $badge-icon;
-    height: $badge-icon;
-  }
 }
 
 // --- Pickers (brush, blend) -------------------------------------------------
@@ -701,10 +1030,10 @@ body:has(.poster-studio) {
   }
 }
 
-// Radix seats the menu in a positioning wrapper of its own, which would
-// still catch the click; it lets go with the menu.
+// Radix seats a menu or the color picker in a positioning wrapper of its
+// own, which would still catch the click; it lets go with what it holds.
 [data-radix-popper-content-wrapper]:has(
-    > .poster-picker-menu[data-state="closed"]
+    > :is(.poster-picker-menu, .poster-color-picker)[data-state="closed"]
   ) {
   pointer-events: none;
 }

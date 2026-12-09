@@ -1,7 +1,7 @@
 // The poster's colors. Every swatch is a token: the paints are Grid
 // Paint's (--paint-<id>), the papers the studio's own (--poster-paper-<id>).
 // They are read once in the browser, as #rrggbb, which is what strokes,
-// shapes and paper are drawn in and the only form a color input takes.
+// shapes and paper are drawn in, and what the color field edits.
 
 export const PAINTS = [
   { id: "ink", label: "Ink" },
@@ -27,12 +27,12 @@ export type PaintId = (typeof PAINTS)[number]["id"];
 export type PaperId = (typeof PAPERS)[number]["id"];
 
 export interface Palette {
-  paints: Record<PaintId | "custom", string>;
-  papers: Record<PaperId | "custom", string>;
+  paints: Record<PaintId, string>;
+  papers: Record<PaperId, string>;
 }
 
-export const paintToken = (id: PaintId | "custom") => `--paint-${id}`;
-export const paperToken = (id: PaperId | "custom") => `--poster-paper-${id}`;
+export const paintToken = (id: PaintId) => `--paint-${id}`;
+export const paperToken = (id: PaperId) => `--poster-paper-${id}`;
 
 /** The swatch tokens as #rrggbb. A canvas normalises any CSS color. */
 export function readPalette(element: Element): Palette {
@@ -45,8 +45,8 @@ export function readPalette(element: Element): Palette {
   const table = <Id extends string>(ids: readonly Id[], token: (id: Id) => string) =>
     Object.fromEntries(ids.map((id) => [id, read(token(id))])) as Record<Id, string>;
   return {
-    paints: table([...PAINTS.map((paint) => paint.id), "custom" as const], paintToken),
-    papers: table([...PAPERS.map((paper) => paper.id), "custom" as const], paperToken),
+    paints: table(PAINTS.map((paint) => paint.id), paintToken),
+    papers: table(PAPERS.map((paper) => paper.id), paperToken),
   };
 }
 

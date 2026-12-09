@@ -19,6 +19,12 @@
 $tactile-none: 0 1px 1px transparent, 0 2px 1px transparent,
   0 3px 1px transparent, 0 5px 1px transparent;
 
+// The hue strip's stops: the six primaries and secondaries, round to red.
+$picker-spectrum: ();
+@for $step from 0 through 6 {
+  $picker-spectrum: append($picker-spectrum, hsl($step * 60, 100%, 50%), comma);
+}
+
 :root {
   color-scheme: light;
 
@@ -119,22 +125,33 @@ $tactile-none: 0 1px 1px transparent, 0 2px 1px transparent,
   --paint-pink: #{$pink-500};
   --paint-custom: #{$teal-500};
 
-  // Poster Studio (playground): the papers a poster can be printed on, and
-  // the color the custom paper starts on. The visitor's picture too, so the
-  // same in both themes.
+  // Poster Studio (playground): the papers a poster can be printed on. The
+  // visitor's picture too, so the same in both themes.
   --poster-paper-cream: #{$cream-100};
   --poster-paper-newsprint: #{$gray-100};
   --poster-paper-ink: #{$gray-950};
   --poster-paper-ember: #{$orange-600};
   --poster-paper-cobalt: #{$blue-600};
   --poster-paper-lemon: #{$yellow-400};
-  --poster-paper-custom: #{$blue-900};
   // The brush's outline on the poster: white, drawn in difference, so it
   // inverts whatever is under it and shows on any paint.
   --poster-cursor: #{$white};
   // The centre guides that show while items move: ember, the playground's
   // signal color, the same in both themes since it sits on the picture.
   --poster-guide: #{$orange-600};
+  // The color picker draws the color model, not the site's chrome, so it is
+  // the same in both themes: the hue strip's spectrum; the square's white
+  // (saturation, across) and black (brightness, up) over its hue; the
+  // checkerboard behind a color that isn't opaque, a layer with its own
+  // size; and the white thumbs, with a shade so they show on white too.
+  --picker-spectrum: linear-gradient(to right, #{$picker-spectrum});
+  --picker-saturation: linear-gradient(to right, #{$white}, #{rgba($white, 0)});
+  --picker-brightness: linear-gradient(to top, #{$black}, #{rgba($black, 0)});
+  --picker-checker: repeating-conic-gradient(#{$gray-100} 0 25%, #{$white} 0 50%)
+    0 0 / 8px 8px;
+  --picker-thumb: #{$white};
+  --picker-thumb-shadow: 0 0 0 1px #{rgba($black, 0.15)},
+    0 1px 3px #{rgba($black, 0.3)};
 }
 
 @mixin dark {
