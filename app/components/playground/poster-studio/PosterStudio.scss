@@ -331,6 +331,11 @@ body:has(.poster-studio) {
   }
 }
 
+// A group's frame, round the items' own dashed outlines, is solid.
+.poster-studio-frame-box {
+  stroke-dasharray: none;
+}
+
 .poster-studio-handle {
   fill: var(--poster-cursor);
 }

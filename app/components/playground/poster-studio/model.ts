@@ -84,10 +84,10 @@ export type ItemChange = Partial<
   InkStyle &
     PenStyle &
     Pick<ShapeItem, "shape" | "x" | "y" | "w" | "h" | "angle"> &
-    Pick<Stroke, "dx" | "dy">
+    Pick<Stroke, "dx" | "dy" | "points">
 >;
 
-const STROKE_KEYS = ["color", "opacity", "mode", "brush", "size", "dx", "dy"];
+const STROKE_KEYS = ["color", "opacity", "mode", "brush", "size", "dx", "dy", "points"];
 const SHAPE_KEYS = ["color", "opacity", "mode", "shape", "x", "y", "w", "h", "angle"];
 
 export interface PosterImage {
