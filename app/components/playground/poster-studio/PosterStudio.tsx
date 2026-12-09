@@ -25,13 +25,14 @@ import {
 import BackLink from "@/app/components/BackLink";
 import SoundToggle from "@/app/components/SoundToggle";
 import ThemeToggle from "@/app/components/ThemeToggle";
+import { playHaptic } from "@/app/haptics";
 import { playgroundItems } from "@/lib/playground";
 import { sourceUrl } from "@/lib/profile";
 import { Button, IconButton } from "../Button";
 import Slider from "../Slider";
 import VariantSwitcher from "../VariantSwitcher";
 import { BRUSHES, brushById, strokeWidth } from "./brushes";
-import { strokePath, type InputPoint } from "./geometry";
+import { strokePath, type Bounds, type InputPoint } from "./geometry";
 import { LAYOUTS, layoutItems, randomLayout, remix } from "./layouts";
 import {
   FORMATS,
@@ -39,8 +40,11 @@ import {
   formatRatio,
   fromShapeSpace,
   itemAt,
+  itemBounds,
+  overlaps,
   reducer,
   toShapeSpace,
+  unionBounds,
   type Draft,
   type InkStyle,
   type Item,
@@ -117,6 +121,10 @@ const CLICK_DRAG_PX = 6;
 const DEFAULT_SHAPE_SIZE = 0.3;
 // No shape gets narrower than this, in poster widths.
 const MIN_SHAPE_SIZE = 0.01;
+// While items move, the middle of their box snaps to the poster's centre
+// lines when it comes this close, in CSS pixels; Alt moves them freely.
+const SNAP_PX = 6;
+
 // The turn buttons turn a shape by this many degrees, and a turn by drag
 // snaps to steps of it with Shift.
 const TURN_STEP = 15;
@@ -293,9 +301,23 @@ type Gesture =
   | {
       kind: "move";
       source: number;
-      id: number;
       from: [number, number];
-      start: [number, number];
+      /** The items moving, as they were at the press. */
+      items: Item[];
+      /** The middle of their box at the press: what snaps to the guides. */
+      centre: [number, number];
+      /** The item pressed, and whether the press was a plain one. */
+      pressed: Item;
+      alone: boolean;
+      /** Set once the pointer has gone far enough to count as a drag. */
+      moved: boolean;
+    }
+  | {
+      kind: "marquee";
+      source: number;
+      from: [number, number];
+      /** The selection before the box, kept when Shift adds to it. */
+      base: number[];
     }
   | {
       kind: "resize";
@@ -337,7 +359,10 @@ function PosterStudio() {
   const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
   const [ready, setReady] = useState(false);
   const [supported, setSupported] = useState(true);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [marquee, setMarquee] = useState<Bounds | null>(null);
+  // While items move: whether their middle sits on each centre line.
+  const [guides, setGuides] = useState<{ x: boolean; y: boolean } | null>(null);
   const [hoveredId, setHoveredId] = useState<number | null>(null);
   const [overGrip, setOverGrip] = useState<Grip | null>(null);
   const [turning, setTurning] = useState(false);
@@ -357,6 +382,7 @@ function PosterStudio() {
   const fileRef = useRef<HTMLInputElement>(null);
   const renderer = useRef<PosterRenderer | null>(null);
   const gesture = useRef<Gesture | null>(null);
+  const snapped = useRef({ x: false, y: false });
   const itemCount = useRef(0);
   const frame = useRef(0);
   const titleId = useId();
@@ -365,37 +391,42 @@ function PosterStudio() {
 
   const nextId = useCallback(() => ++itemCount.current, []);
   const ratio = formatRatio(poster.format);
-  const selected =
-    tool === "select"
-      ? poster.items.find((entry) => entry.id === selectedId)
-      : undefined;
+  // The selection, bottom to top; the item picked last, whose settings the
+  // panel shows; and the one item, when only one is picked (grips are for
+  // a single shape).
+  const activeIds = tool === "select" ? selectedIds : [];
+  const selection = poster.items.filter((entry) => activeIds.includes(entry.id));
+  const primary =
+    selection.find((entry) => entry.id === activeIds.at(-1)) ?? selection.at(-1);
+  const selected = selection.length === 1 ? selection[0] : undefined;
   const selectedIndex = selected ? poster.items.indexOf(selected) : -1;
   const hovered =
-    tool === "select" && hoveredId !== selectedId
+    tool === "select" && hoveredId !== null && !activeIds.includes(hoveredId)
       ? poster.items.find((entry) => entry.id === hoveredId)
       : undefined;
   const empty = !poster.items.length;
+  const firstStroke = selection.find((entry) => entry.type === "stroke");
+  const firstShape = selection.find((entry) => entry.type === "shape");
   // What the panel shows and changes: the selection, or the next item.
-  const shownInk = selected ?? ink;
-  const shownPen = selected?.type === "stroke" ? selected : pen;
-  const shownShape = selected?.type === "shape" ? selected.shape : shapeKind;
-  const showPen = selected ? selected.type === "stroke" : tool === "draw";
-  const showShape = selected ? selected.type === "shape" : tool === "shape";
-  const showInk = Boolean(selected) || tool !== "select";
+  const shownInk = primary ?? ink;
+  const shownPen = (primary?.type === "stroke" ? primary : firstStroke) ?? pen;
+  const shownShape =
+    (primary?.type === "shape" ? primary : firstShape)?.shape ?? shapeKind;
+  const showPen = selection.length ? Boolean(firstStroke) : tool === "draw";
+  const showShape = selection.length ? Boolean(firstShape) : tool === "shape";
+  const showInk = selection.length > 0 || tool !== "select";
 
   // The poster as drawn: with a blend mode under preview on the selection.
-  const shown = useMemo(
-    () =>
-      preview && selected
-        ? {
-            ...poster,
-            items: poster.items.map((entry) =>
-              entry === selected ? { ...entry, mode: preview } : entry,
-            ),
-          }
-        : poster,
-    [poster, preview, selected],
-  );
+  const shown = useMemo(() => {
+    const ids = tool === "select" ? selectedIds : [];
+    if (!preview || !ids.length) return poster;
+    return {
+      ...poster,
+      items: poster.items.map((entry) =>
+        ids.includes(entry.id) ? { ...entry, mode: preview } : entry,
+      ),
+    };
+  }, [poster, preview, selectedIds, tool]);
 
   // --- Drawing. -------------------------------------------------------------
 
@@ -590,9 +621,10 @@ function PosterStudio() {
     return null;
   };
 
-  const select = (target: Item | undefined) => {
-    setSelectedId(target?.id ?? null);
-    setAnnouncement(target ? describe(target) : "Nothing selected");
+  /** Picks exactly these items (none clears the selection), saying so. */
+  const selectOnly = (targets: Item[]) => {
+    setSelectedIds(targets.map((target) => target.id));
+    setAnnouncement(describeSelection(targets));
   };
 
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -640,17 +672,58 @@ function PosterStudio() {
       return;
     }
     const hit = itemAt(poster.items, point.x, point.y, px(PICK_SLACK_PX));
-    select(hit);
-    if (!hit) return;
+    const adding = event.shiftKey || event.metaKey || event.ctrlKey;
+    if (!hit) {
+      // On bare poster, a box picks what it touches; with Shift, adding.
+      if (!adding) selectOnly([]);
+      gesture.current = {
+        kind: "marquee",
+        source: event.pointerId,
+        from: [point.x, point.y],
+        base: adding ? activeIds : [],
+      };
+      capture();
+      return;
+    }
+    // With Shift (or Cmd/Ctrl) a press adds the item or takes it out; a
+    // plain press on a picked item keeps the rest, so they move together.
+    const others = activeIds.filter((id) => id !== hit.id);
+    const ids =
+      adding && activeIds.includes(hit.id)
+        ? others
+        : adding || activeIds.includes(hit.id)
+          ? [...others, hit.id]
+          : [hit.id];
+    const items = poster.items.filter((entry) => ids.includes(entry.id));
+    setSelectedIds(ids);
+    setAnnouncement(describeSelection(items));
+    if (!ids.includes(hit.id)) return;
     dispatch({ type: "settle" });
+    const box = unionBounds(items.map(itemBounds));
     gesture.current = {
       kind: "move",
       source: event.pointerId,
-      id: hit.id,
       from: [point.x, point.y],
-      start: hit.type === "shape" ? [hit.x, hit.y] : [hit.dx, hit.dy],
+      items,
+      centre: [(box.minX + box.maxX) / 2, (box.minY + box.maxY) / 2],
+      pressed: hit,
+      alone: !adding,
+      moved: false,
     };
     capture();
+  };
+
+  /** Shows the guides, buzzing as the middle settles onto a line. */
+  const showGuides = (x: boolean, y: boolean) => {
+    const before = snapped.current;
+    const lands = (x && !before.x) || (y && !before.y);
+    if (lands && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      playHaptic("selection");
+    }
+    snapped.current = { x, y };
+    setGuides((current) =>
+      current?.x === x && current.y === y ? current : { x, y },
+    );
   };
 
   /** The marks that follow the pointer: the brush, the turn arrow, the angle. */
@@ -722,15 +795,52 @@ function PosterStudio() {
       return;
     }
 
+    if (active.kind === "marquee") {
+      const [fromX, fromY] = active.from;
+      const box: Bounds = {
+        minX: Math.min(fromX, point.x),
+        minY: Math.min(fromY, point.y),
+        maxX: Math.max(fromX, point.x),
+        maxY: Math.max(fromY, point.y),
+      };
+      setMarquee(box);
+      const touched = poster.items
+        .filter((entry) => overlaps(itemBounds(entry), box))
+        .map((entry) => entry.id);
+      const ids = [...active.base, ...touched.filter((id) => !active.base.includes(id))];
+      setSelectedIds((current) =>
+        current.length === ids.length && current.every((id, i) => id === ids[i])
+          ? current
+          : ids,
+      );
+      return;
+    }
+
     if (active.kind === "move") {
-      const dx = point.x - active.from[0];
-      const dy = point.y - active.from[1];
-      const target = poster.items.find((entry) => entry.id === active.id);
-      const change: ItemChange =
-        target?.type === "shape"
-          ? { x: active.start[0] + dx, y: active.start[1] + dy }
-          : { dx: active.start[0] + dx, dy: active.start[1] + dy };
-      dispatch({ type: "edit", id: active.id, change });
+      let dx = point.x - active.from[0];
+      let dy = point.y - active.from[1];
+      // A press that barely moves is a click, not a drag.
+      if (!active.moved && Math.hypot(dx, dy) < px(CLICK_DRAG_PX)) return;
+      active.moved = true;
+      // The guides: the middle of what moves snaps to the poster's centre
+      // lines, unless Alt is held.
+      const reach = event.altKey ? -1 : px(SNAP_PX);
+      const [cx, cy] = active.centre;
+      const onX = Math.abs(cx + dx - 0.5) <= reach;
+      const onY = Math.abs(cy + dy) <= reach;
+      if (onX) dx = 0.5 - cx;
+      if (onY) dy = -cy;
+      showGuides(onX, onY);
+      dispatch({
+        type: "edit",
+        changes: active.items.map((item) => ({
+          id: item.id,
+          change:
+            item.type === "shape"
+              ? { x: item.x + dx, y: item.y + dy }
+              : { dx: item.dx + dx, dy: item.dy + dy },
+        })),
+      });
       return;
     }
 
@@ -743,7 +853,7 @@ function PosterStudio() {
       const angle = event.shiftKey
         ? Math.round((shape.angle + swept) / step) * step
         : shape.angle + swept;
-      dispatch({ type: "edit", id: shape.id, change: { angle: wrapAngle(angle) } });
+      dispatch({ type: "edit", changes: [{ id: shape.id, change: { angle: wrapAngle(angle) } }] });
       return;
     }
 
@@ -773,7 +883,10 @@ function PosterStudio() {
       centre[axis] = anchor + (away * size[axis]) / 2;
     }
     const [x, y] = fromShapeSpace(shape, centre[0], centre[1]);
-    dispatch({ type: "edit", id: shape.id, change: { w: size[0], h: size[1], x, y } });
+    dispatch({
+      type: "edit",
+      changes: [{ id: shape.id, change: { w: size[0], h: size[1], x, y } }],
+    });
   };
 
   const endGesture = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -814,10 +927,24 @@ function PosterStudio() {
       dispatch({ type: "add", item: shape });
       // Like a design tool: the new shape comes selected, ready to adjust.
       setTool("select");
-      setSelectedId(shape.id);
+      setSelectedIds([shape.id]);
       setAnnouncement(`${shapeLabel(shape.shape)} added and selected`);
       requestDraw();
       return;
+    }
+    if (active.kind === "marquee") {
+      setMarquee(null);
+      setAnnouncement(describeSelection(selection));
+      return;
+    }
+    if (active.kind === "move") {
+      setGuides(null);
+      snapped.current = { x: false, y: false };
+      // A plain click on one of several picked items, with no drag, picks
+      // just that one.
+      if (!active.moved && active.alone && active.items.length > 1) {
+        selectOnly([active.pressed]);
+      }
     }
     if (active.kind === "rotate") {
       setTurning(false);
@@ -834,23 +961,42 @@ function PosterStudio() {
   const describe = (target: Item) =>
     `${poster.items.indexOf(target) + 1} of ${poster.items.length}: ${nameOf(target)}`;
 
+  const describeSelection = (targets: Item[]) =>
+    targets.length === 0
+      ? "Nothing selected"
+      : targets.length === 1
+        ? describe(targets[0])
+        : `${targets.length} items selected`;
+
   /** Inside the poster's height, which a format change can shrink. */
   const clampY = (y: number) => Math.min(ratio / 2, Math.max(-ratio / 2, y));
 
   const describePen = (x: number, y: number) =>
     `${Math.round(x * 100)}% across, ${Math.round((y / ratio + 0.5) * 100)}% down`;
 
-  const nudge = (target: Item, x: number, y: number) =>
+  const nudge = (targets: Item[], x: number, y: number) =>
     dispatch({
       type: "edit",
-      id: target.id,
-      change:
-        target.type === "shape"
-          ? { x: target.x + x, y: target.y + y }
-          : { dx: target.dx + x, dy: target.dy + y },
+      changes: targets.map((target) => ({
+        id: target.id,
+        change:
+          target.type === "shape"
+            ? { x: target.x + x, y: target.y + y }
+            : { dx: target.dx + x, dy: target.dy + y },
+      })),
     });
 
   const onFrameKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    // Cmd/Ctrl+A picks every item, as in any editor.
+    if (
+      tool === "select" &&
+      (event.metaKey || event.ctrlKey) &&
+      event.key.toLowerCase() === "a"
+    ) {
+      event.preventDefault();
+      selectOnly(poster.items);
+      return;
+    }
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const { key } = event;
     const arrow = ARROWS[key];
@@ -861,20 +1007,21 @@ function PosterStudio() {
       if ((key === "[" || key === "]") && count) {
         event.preventDefault();
         const forward = key === "]";
-        const index = selected
-          ? (selectedIndex + (forward ? 1 : -1) + count) % count
+        const from = primary ? poster.items.indexOf(primary) : -1;
+        const index = primary
+          ? (from + (forward ? 1 : -1) + count) % count
           : forward
             ? 0
             : count - 1;
-        select(poster.items[index]);
-      } else if (arrow && selected) {
+        selectOnly([poster.items[index]]);
+      } else if (arrow && selection.length) {
         event.preventDefault();
-        nudge(selected, arrow[0] * step, arrow[1] * step);
-      } else if ((key === "Delete" || key === "Backspace") && selected) {
+        nudge(selection, arrow[0] * step, arrow[1] * step);
+      } else if ((key === "Delete" || key === "Backspace") && selection.length) {
         event.preventDefault();
         deleteSelected();
-      } else if (key === "Escape" && selected) {
-        select(undefined);
+      } else if (key === "Escape" && selection.length) {
+        selectOnly([]);
       }
       return;
     }
@@ -925,30 +1072,49 @@ function PosterStudio() {
     setTool(next);
     setHoveredId(null);
     setOverGrip(null);
-    if (next !== "select") setSelectedId(null);
+    if (next !== "select") setSelectedIds([]);
   };
+
+  /**
+   * The same change to every picked item; each takes the parts that are
+   * its own (a brush only reaches strokes, a shape only shapes).
+   */
+  const editSelection = (change: ItemChange) =>
+    dispatch({
+      type: "edit",
+      changes: selection.map((item) => ({ id: item.id, change })),
+    });
 
   /** Changes the selection, or the settings for the next item. */
   const changeInk = (change: Partial<InkStyle>) => {
-    if (selected) dispatch({ type: "edit", id: selected.id, change });
+    if (selection.length) editSelection(change);
     else setInk((current) => ({ ...current, ...change }));
   };
   const changePen = (change: Partial<PenStyle>) => {
-    if (selected) dispatch({ type: "edit", id: selected.id, change });
+    if (selection.length) editSelection(change);
     else setPen((current) => ({ ...current, ...change }));
   };
   const changeShape = (shape: ShapeKind) => {
-    if (selected) dispatch({ type: "edit", id: selected.id, change: { shape } });
+    if (selection.length) editSelection({ shape });
     else setShapeKind(shape);
   };
 
+  /** Turns every picked shape about its own centre. */
   const turn = (degrees: number) => {
-    if (selected?.type !== "shape") return;
-    const angle = wrapAngle(selected.angle + degrees * DEGREE);
+    const shapes = selection.filter((item) => item.type === "shape");
+    if (!shapes.length) return;
+    const angles = shapes.map((shape) => wrapAngle(shape.angle + degrees * DEGREE));
     dispatch({ type: "settle" });
-    dispatch({ type: "edit", id: selected.id, change: { angle } });
+    dispatch({
+      type: "edit",
+      changes: shapes.map((shape, index) => ({ id: shape.id, change: { angle: angles[index] } })),
+    });
     dispatch({ type: "settle" });
-    setAnnouncement(`Turned to ${degreesOf(angle)}°`);
+    setAnnouncement(
+      shapes.length === 1
+        ? `Turned to ${degreesOf(angles[0])}°`
+        : `Turned ${shapes.length} shapes`,
+    );
   };
 
   // A button whose action leaves it disabled, or gone, hands focus to the
@@ -960,15 +1126,24 @@ function PosterStudio() {
   };
 
   const deleteSelected = () => {
-    if (!selected) return;
-    dispatch({ type: "delete", id: selected.id });
-    setSelectedId(null);
-    setAnnouncement(`${nameOf(selected)} deleted`);
+    if (!selection.length) return;
+    dispatch({ type: "delete", ids: selection.map((item) => item.id) });
+    setSelectedIds([]);
+    setAnnouncement(
+      selected ? `${nameOf(selected)} deleted` : `${selection.length} items deleted`,
+    );
   };
 
+  /** Whether any picked item has an unpicked neighbour that way to pass. */
+  const canReorder = (by: 1 | -1) =>
+    selection.some((item) => {
+      const next = poster.items[poster.items.indexOf(item) + by];
+      return next !== undefined && !activeIds.includes(next.id);
+    });
+
   const reorder = (by: 1 | -1) => {
-    if (!selected) return;
-    dispatch({ type: "reorder", id: selected.id, by });
+    if (!selection.length) return;
+    dispatch({ type: "reorder", ids: selection.map((item) => item.id), by });
     setAnnouncement(by > 0 ? "Brought forward" : "Sent backward");
   };
 
@@ -980,7 +1155,7 @@ function PosterStudio() {
 
   const loadLayout = (paper: string, items: Item[], name: string) => {
     dispatch({ type: "load", paper, items });
-    setSelectedId(null);
+    setSelectedIds([]);
     setAnnouncement(name);
   };
 
@@ -1172,7 +1347,7 @@ function PosterStudio() {
                 ? "rotate"
                 : overGrip
                   ? "handle"
-                  : hovered || (selected && hoveredId === selected.id)
+                  : hoveredId !== null
                     ? "item"
                     : undefined
             }
@@ -1209,7 +1384,18 @@ function PosterStudio() {
               {hovered && (
                 <path className="poster-studio-outline" data-hovered="" d={outlineOf(hovered)} />
               )}
-              {selected && <path className="poster-studio-outline" d={outlineOf(selected)} />}
+              {selection.map((item) => (
+                <path key={item.id} className="poster-studio-outline" d={outlineOf(item)} />
+              ))}
+              {marquee && (
+                <rect
+                  className="poster-studio-marquee"
+                  x={marquee.minX}
+                  y={marquee.minY}
+                  width={marquee.maxX - marquee.minX}
+                  height={marquee.maxY - marquee.minY}
+                />
+              )}
               {selected?.type === "shape" &&
                 GRIPS.map(([gx, gy]) => {
                   const [x, y] = fromShapeSpace(
@@ -1229,6 +1415,32 @@ function PosterStudio() {
                   );
                 })}
             </svg>
+            {guides && (
+              <svg
+                className="poster-studio-guides"
+                viewBox={`0 ${-ratio / 2} 1 ${ratio}`}
+                preserveAspectRatio="none"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <line
+                  className="poster-studio-guide"
+                  data-aligned={guides.x || undefined}
+                  x1={0.5}
+                  y1={-ratio / 2}
+                  x2={0.5}
+                  y2={ratio / 2}
+                />
+                <line
+                  className="poster-studio-guide"
+                  data-aligned={guides.y || undefined}
+                  x1={0}
+                  y1={0}
+                  x2={1}
+                  y2={0}
+                />
+              </svg>
+            )}
             <span
               ref={cursorRef}
               className="poster-studio-cursor"
@@ -1297,27 +1509,29 @@ function PosterStudio() {
           <ThemeToggle />
         </div>
 
-        {selected && (
+        {selection.length > 0 && (
           <section className="poster-studio-section poster-studio-selection" aria-label="Selection">
             <p className="poster-studio-selection-text">
-              {`${nameOf(selected)}, ${selectedIndex + 1} of ${poster.items.length}`}
+              {selected
+                ? `${nameOf(selected)}, ${selectedIndex + 1} of ${poster.items.length}`
+                : `${selection.length} items selected`}
             </p>
             <div className="poster-studio-row">
               <IconButton
                 variant="ghost"
                 icon={ArrowUp}
                 aria-label="Bring forward"
-                disabled={selectedIndex === poster.items.length - 1}
+                disabled={!canReorder(1)}
                 onClick={() => reorder(1)}
               />
               <IconButton
                 variant="ghost"
                 icon={ArrowDown}
                 aria-label="Send backward"
-                disabled={selectedIndex === 0}
+                disabled={!canReorder(-1)}
                 onClick={() => reorder(-1)}
               />
-              {selected.type === "shape" && (
+              {firstShape && (
                 <>
                   <IconButton
                     variant="ghost"
@@ -1336,7 +1550,11 @@ function PosterStudio() {
               <IconButton
                 variant="ghost"
                 icon={Trash2}
-                aria-label={`Delete ${nameOf(selected).toLowerCase()}`}
+                aria-label={
+                  selected
+                    ? `Delete ${nameOf(selected).toLowerCase()}`
+                    : `Delete ${selection.length} items`
+                }
                 onClick={(event) => {
                   handOffFocus(event.currentTarget);
                   deleteSelected();
@@ -1383,7 +1601,7 @@ function PosterStudio() {
             <BlendPicker
               value={shownInk.mode}
               onChange={(mode) => changeInk({ mode })}
-              onPreview={selected ? setPreview : undefined}
+              onPreview={selection.length ? setPreview : undefined}
             />
             <div className="poster-studio-field">
               <span className="poster-studio-caption" aria-hidden="true">
@@ -1490,7 +1708,7 @@ function PosterStudio() {
             onClick={(event) => {
               handOffFocus(event.currentTarget);
               dispatch({ type: "clear" });
-              setSelectedId(null);
+              setSelectedIds([]);
               setAnnouncement("Poster cleared");
             }}
           >
@@ -1518,7 +1736,10 @@ function PosterStudio() {
         Select, click a stroke or a shape to edit it, drag it to move it,
         drag a corner of a shape to resize it, an edge to move just that
         side, or just outside a corner to turn it, with Shift to snap the
-        turn to 15 degrees; the square brackets step
+        turn to 15 degrees. Shift-click adds to the selection, dragging on
+        bare poster selects what the box touches, and Command or Control A
+        selects everything; what moves snaps to the poster’s centre lines,
+        unless Alt is held. The square brackets step
         through them, the arrow keys nudge the selection, Delete removes it
         and Escape lets it go. Command or Control Z undoes. Drop an image on
         the poster to draw over it.

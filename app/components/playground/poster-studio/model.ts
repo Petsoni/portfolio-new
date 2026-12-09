@@ -159,6 +159,35 @@ function hits(item: Item, x: number, y: number, slack: number) {
   );
 }
 
+/** The box round everything an item covers. */
+export function itemBounds(item: Item): Bounds {
+  if (item.type === "shape") return shapeBounds(item);
+  const brush = brushById(item.brush);
+  const scatter = brush.kind === "stamp" ? brush.scatter : 0;
+  const reach = strokeWidth(brush, item.size) * (0.5 + scatter);
+  const { bounds } = strokePath(item.points);
+  return {
+    minX: bounds.minX + item.dx - reach,
+    minY: bounds.minY + item.dy - reach,
+    maxX: bounds.maxX + item.dx + reach,
+    maxY: bounds.maxY + item.dy + reach,
+  };
+}
+
+/** The box round several boxes. */
+export function unionBounds(boxes: Bounds[]): Bounds {
+  return {
+    minX: Math.min(...boxes.map((box) => box.minX)),
+    minY: Math.min(...boxes.map((box) => box.minY)),
+    maxX: Math.max(...boxes.map((box) => box.maxX)),
+    maxY: Math.max(...boxes.map((box) => box.maxY)),
+  };
+}
+
+/** Whether two boxes overlap. */
+export const overlaps = (a: Bounds, b: Bounds) =>
+  a.minX <= b.maxX && b.minX <= a.maxX && a.minY <= b.maxY && b.minY <= a.maxY;
+
 /** The topmost item within `slack` of a point, if any. */
 export function itemAt(items: Item[], x: number, y: number, slack: number) {
   for (let index = items.length - 1; index >= 0; index--) {
@@ -180,11 +209,13 @@ export interface State {
 
 export type Action =
   | { type: "add"; item: Item }
-  | { type: "edit"; id: number; change: ItemChange }
+  /** Changes to one item or several, as one step: a group moves as one. */
+  | { type: "edit"; changes: { id: number; change: ItemChange }[] }
   /** The next change starts an undo step of its own: a drag began or ended. */
   | { type: "settle" }
-  | { type: "delete"; id: number }
-  | { type: "reorder"; id: number; by: 1 | -1 }
+  | { type: "delete"; ids: number[] }
+  /** Each item one place up (1) or down (−1), past the next one not moving. */
+  | { type: "reorder"; ids: number[]; by: 1 | -1 }
   /** A whole new picture: a layout, or a remix of this one. */
   | { type: "load"; paper: string; items: Item[] }
   | { type: "clear" }
@@ -220,44 +251,55 @@ export function reducer(state: State, action: Action): State {
         null,
       );
     case "edit": {
-      const item = poster.items.find((entry) => entry.id === action.id);
-      if (!item) return state;
-      const own = item.type === "shape" ? SHAPE_KEYS : STROKE_KEYS;
-      const keys = (Object.keys(action.change) as (keyof ItemChange)[]).filter(
-        (key) =>
-          own.includes(key) &&
-          item[key as keyof Item] !== action.change[key],
-      );
-      if (!keys.length) return state;
-      const next: Item = { ...item };
-      for (const key of keys) Object.assign(next, { [key]: action.change[key] });
-      return change(
-        state,
-        {
-          ...poster,
-          items: poster.items.map((entry) => (entry === item ? next : entry)),
-        },
-        `edit:${action.id}:${keys.sort().join()}`,
-      );
+      const byId = new Map(action.changes.map(({ id, change }) => [id, change]));
+      // The merge key names what the change asks to set, not what happened
+      // to differ: a drag that snaps to a guide, or runs straight across,
+      // leaves one coordinate still for a while, and must stay one step.
+      const asked = new Set<string>();
+      let changed = false;
+      const items = poster.items.map((item) => {
+        const edit = byId.get(item.id);
+        if (!edit) return item;
+        const own = item.type === "shape" ? SHAPE_KEYS : STROKE_KEYS;
+        const keys = (Object.keys(edit) as (keyof ItemChange)[]).filter((key) =>
+          own.includes(key),
+        );
+        keys.forEach((key) => asked.add(key));
+        const differ = keys.filter((key) => item[key as keyof Item] !== edit[key]);
+        if (!differ.length) return item;
+        changed = true;
+        const next: Item = { ...item };
+        for (const key of differ) Object.assign(next, { [key]: edit[key] });
+        return next;
+      });
+      if (!changed) return state;
+      const ids = [...byId.keys()].sort((a, b) => a - b).join();
+      return change(state, { ...poster, items }, `edit:${ids}:${[...asked].sort().join()}`);
     }
     case "settle":
       return state.merging === null ? state : { ...state, merging: null };
-    case "delete":
-      return change(
-        state,
-        {
-          ...poster,
-          items: poster.items.filter((entry) => entry.id !== action.id),
-        },
-        null,
-      );
-    case "reorder": {
-      const from = poster.items.findIndex((entry) => entry.id === action.id);
-      const to = from + action.by;
-      if (from < 0 || to < 0 || to >= poster.items.length) return state;
-      const items = [...poster.items];
-      [items[from], items[to]] = [items[to], items[from]];
+    case "delete": {
+      const items = poster.items.filter((entry) => !action.ids.includes(entry.id));
+      if (items.length === poster.items.length) return state;
       return change(state, { ...poster, items }, null);
+    }
+    case "reorder": {
+      // Walk from the end the items move towards, swapping each moving item
+      // with a still neighbour: a block moves as one, keeping its order.
+      const items = [...poster.items];
+      const moving = (index: number) => action.ids.includes(items[index].id);
+      const indexes = items.map((_, index) => index);
+      if (action.by > 0) indexes.reverse();
+      let changed = false;
+      for (const index of indexes) {
+        const next = index + action.by;
+        if (!moving(index) || next < 0 || next >= items.length || moving(next)) {
+          continue;
+        }
+        [items[index], items[next]] = [items[next], items[index]];
+        changed = true;
+      }
+      return changed ? change(state, { ...poster, items }, null) : state;
     }
     case "load":
       return change(

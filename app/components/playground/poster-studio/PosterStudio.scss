@@ -30,6 +30,10 @@ $outline-dash: 4px 3px;
 // A hovered item's outline shows at this strength, the selected one's in
 // full.
 $hover-outline-opacity: 0.5;
+// The selection box's fill, under its dashed edge.
+$marquee-fill-opacity: 0.08;
+// A centre guide shows at this strength until what moves sits on it.
+$guide-idle-opacity: 0.35;
 
 // A swatch: a dot in a tap-sized target; picked, a ring $ring-gap outside.
 $swatch-dot: 28px;
@@ -297,7 +301,8 @@ body:has(.poster-studio) {
 
 // The frame takes every pointer event; nothing inside is a target.
 .poster-studio-canvas,
-.poster-studio-marks {
+.poster-studio-marks,
+.poster-studio-guides {
   position: absolute;
   inset: 0;
   display: block;
@@ -328,6 +333,30 @@ body:has(.poster-studio) {
 
 .poster-studio-handle {
   fill: var(--poster-cursor);
+}
+
+.poster-studio-marquee {
+  fill: var(--poster-cursor);
+  fill-opacity: $marquee-fill-opacity;
+  stroke: var(--poster-cursor);
+  stroke-width: $outline-width;
+  stroke-dasharray: $outline-dash;
+  vector-effect: non-scaling-stroke;
+}
+
+// The poster's centre lines while items move: faint, and solid when what
+// moves sits on one (it snaps there). In their own color, not difference:
+// a guide is a signal, the same on any paint.
+.poster-studio-guide {
+  stroke: var(--poster-guide);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+  opacity: $guide-idle-opacity;
+  transition: opacity var(--duration-ui) var(--ease-out);
+
+  &[data-aligned] {
+    opacity: 1;
+  }
 }
 
 // The brush's outline under a mouse or pen, as wide as the brush. Script

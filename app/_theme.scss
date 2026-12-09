@@ -132,6 +132,9 @@ $tactile-none: 0 1px 1px transparent, 0 2px 1px transparent,
   // The brush's outline on the poster: white, drawn in difference, so it
   // inverts whatever is under it and shows on any paint.
   --poster-cursor: #{$white};
+  // The centre guides that show while items move: ember, the playground's
+  // signal color, the same in both themes since it sits on the picture.
+  --poster-guide: #{$orange-600};
 }
 
 @mixin dark {
