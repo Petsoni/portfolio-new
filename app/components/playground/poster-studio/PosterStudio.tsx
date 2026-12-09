@@ -1,0 +1,1367 @@
+"use client";
+
+import React, {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Dices,
+  Download,
+  ImagePlus,
+  RotateCcw,
+  RotateCw,
+  Shuffle,
+  Trash2,
+  Undo2,
+  X,
+} from "lucide-react";
+import BackLink from "@/app/components/BackLink";
+import SoundToggle from "@/app/components/SoundToggle";
+import ThemeToggle from "@/app/components/ThemeToggle";
+import { playgroundItems } from "@/lib/playground";
+import { sourceUrl } from "@/lib/profile";
+import { Button, IconButton } from "../Button";
+import Slider from "../Slider";
+import VariantSwitcher from "../VariantSwitcher";
+import { BRUSHES, brushById, strokeWidth } from "./brushes";
+import { strokePath, type InputPoint } from "./geometry";
+import { LAYOUTS, layoutItems, randomLayout, remix } from "./layouts";
+import {
+  FORMATS,
+  INITIAL_STATE,
+  formatRatio,
+  fromShapeSpace,
+  itemAt,
+  reducer,
+  toShapeSpace,
+  type Draft,
+  type InkStyle,
+  type Item,
+  type ItemChange,
+  type PenStyle,
+  type PosterImage,
+  type ShapeItem,
+} from "./model";
+import { newSeed } from "./noise";
+import {
+  PAINTS,
+  PAPERS,
+  paintToken,
+  paperToken,
+  readPalette,
+  type Palette,
+} from "./palette";
+import { BlendPicker, BrushPicker, type BrushPreviews } from "./Pickers";
+import { PosterRenderer } from "./renderer";
+import ShapeGlyph from "./ShapeGlyph";
+import { SHAPES, shapeLabel, type ShapeKind } from "./shapes";
+import Swatches from "./Swatches";
+import "./PosterStudio.scss";
+
+const item = playgroundItems.find((entry) => entry.id === "poster-studio")!;
+const SOURCE_PATH = "app/components/playground/poster-studio/PosterStudio.tsx";
+
+type Tool = "draw" | "shape" | "select";
+type StrokeDraft = Extract<Draft, { type: "stroke" }>;
+type ShapeDraft = Extract<Draft, { type: "shape" }>;
+
+const TOOL_OPTIONS: { value: Tool; label: string }[] = [
+  { value: "draw", label: "Draw" },
+  { value: "shape", label: "Shape" },
+  { value: "select", label: "Select" },
+];
+
+// Single keys that pick a tool while the studio has focus.
+const TOOL_KEYS: Record<string, Tool> = { d: "draw", s: "shape", v: "select" };
+
+const SHAPE_OPTIONS = SHAPES.map(({ value, label }) => ({
+  value,
+  label,
+  icon: <ShapeGlyph shape={value} />,
+}));
+
+// --- Input tuning. -----------------------------------------------------------
+
+// Pointer smoothing. Each sample moves the pen this share of the way to
+// the pointer, which steadies a shaky hand without lagging far behind.
+const STREAMLINE = 0.5;
+// Points closer together than this (poster widths) add nothing.
+const MIN_POINT_GAP = 0.001;
+// A pen's pressure eases in at this rate per sample.
+const PEN_PRESSURE_EASE = 0.5;
+// Without pressure (mouse, finger) speed stands in for it: a slow line is
+// heavy, one this fast (poster widths per second) is as light as it gets.
+const SPEED_LIGHTEST = 2.5;
+const SPEED_PRESSURE_MIN = 0.2;
+const SPEED_PRESSURE_START = 0.7;
+const SPEED_PRESSURE_EASE = 0.15;
+
+// A click picks an item this close (CSS pixels), and grabs a handle this
+// close to its centre.
+const PICK_SLACK_PX = 6;
+const HANDLE_REACH_PX = 12;
+// A shape handle's side, in CSS pixels.
+const HANDLE_SIZE_PX = 8;
+// A drag shorter than this (CSS pixels) is a click: the shape lands at its
+// default size, this share of the poster's width.
+const CLICK_DRAG_PX = 6;
+const DEFAULT_SHAPE_SIZE = 0.3;
+// No shape gets narrower than this, in poster widths.
+const MIN_SHAPE_SIZE = 0.01;
+// The turn buttons turn a shape by this many degrees.
+const TURN_STEP = 15;
+const DEGREE = Math.PI / 180;
+
+// The keyboard pen, and a nudge to a selected item, move this far per
+// arrow press, in poster widths; with Shift, the larger step.
+const KEY_STEP = 0.02;
+const KEY_STEP_LARGE = 0.08;
+const ARROWS: Record<string, [x: number, y: number]> = {
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+};
+
+// The canvas draws at the screen's pixel density, up to this.
+const MAX_PIXEL_RATIO = 2;
+// Brush previews and layout thumbnails, drawn at these sizes (CSS px).
+const PREVIEW_SIZE = { width: 240, height: 60 };
+const THUMBNAIL_WIDTH = 120;
+// Images larger than this on their long side are scaled down on load.
+const IMAGE_MAX_SIDE = 4096;
+// A stroke's outline follows every few samples of its path.
+const OUTLINE_STEP = 4;
+
+const EXPORT_NAME = "poster.png";
+// The object URL outlives the click: Safari reads it after the click
+// returns. FileSaver.js waits this long too.
+const REVOKE_AFTER_MS = 40_000;
+
+const pixelRatio = () => Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO);
+
+/** Waits until the browser has painted, so a spinner shows before work. */
+const nextPaint = () =>
+  new Promise<void>((resolve) =>
+    requestAnimationFrame(() => window.setTimeout(resolve)),
+  );
+
+async function loadImage(file: File): Promise<PosterImage> {
+  // Straight alpha: the renderer mixes the image over the paper itself.
+  const options: ImageBitmapOptions = { premultiplyAlpha: "none" };
+  let bitmap = await createImageBitmap(file, options);
+  const scale = IMAGE_MAX_SIDE / Math.max(bitmap.width, bitmap.height);
+  if (scale < 1) {
+    const resized = await createImageBitmap(bitmap, {
+      ...options,
+      resizeWidth: Math.round(bitmap.width * scale),
+      resizeHeight: Math.round(bitmap.height * scale),
+      resizeQuality: "high",
+    });
+    bitmap.close();
+    bitmap = resized;
+  }
+  return { bitmap, name: file.name };
+}
+
+/** A shape's four corners in poster space, clockwise from the top left. */
+const cornersOf = (shape: ShapeItem) =>
+  (
+    [
+      [-1, -1],
+      [1, -1],
+      [1, 1],
+      [-1, 1],
+    ] as const
+  ).map(([sx, sy]) => fromShapeSpace(shape, (sx * shape.w) / 2, (sy * shape.h) / 2));
+
+/** An item's outline, as an SVG path in poster space. */
+function outlineOf(item: Item) {
+  if (item.type === "shape") {
+    return `${cornersOf(item)
+      .map(([x, y], index) => `${index ? "L" : "M"}${x} ${y}`)
+      .join("")}Z`;
+  }
+  const { samples } = strokePath(item.points);
+  const points = samples.filter(
+    (_, index) => index % OUTLINE_STEP === 0 || index === samples.length - 1,
+  );
+  // A single tap draws a dot: a zero-length line with round caps.
+  if (points.length === 1) {
+    return `M${points[0].x + item.dx} ${points[0].y + item.dy}h0`;
+  }
+  return points
+    .map(
+      (point, index) =>
+        `${index ? "L" : "M"}${point.x + item.dx} ${point.y + item.dy}`,
+    )
+    .join("");
+}
+
+const nameOf = (item: Item) =>
+  item.type === "shape"
+    ? shapeLabel(item.shape)
+    : `${brushById(item.brush).name} stroke`;
+
+/** A panel section, named by its heading. */
+function Section({
+  title,
+  children,
+}: {
+  title: string;
+  children: React.ReactNode;
+}) {
+  const id = useId();
+  return (
+    <section className="poster-studio-section" aria-labelledby={id}>
+      <h2 id={id} className="poster-studio-legend">
+        {title}
+      </h2>
+      {children}
+    </section>
+  );
+}
+
+/** What the pointer or the keyboard is doing on the poster. */
+type Gesture =
+  | {
+      kind: "draw";
+      source: number | "keyboard";
+      draft: StrokeDraft;
+      /** The smoothed pen position, its pressure, and when it was there. */
+      pen: InputPoint & { t: number };
+    }
+  | { kind: "shape"; source: number; from: [number, number]; draft: ShapeDraft }
+  | {
+      kind: "move";
+      source: number;
+      id: number;
+      from: [number, number];
+      start: [number, number];
+    }
+  | {
+      kind: "resize";
+      source: number;
+      shape: ShapeItem;
+      /** The opposite corner, in the shape's own space: it stays put. */
+      anchor: [number, number];
+    };
+
+/**
+ * Poster Studio: a full-window poster maker drawn in WebGL. Brushes that
+ * answer to pressure, shapes to lay out, and a blend mode on every item;
+ * every item stays editable, and layouts give a place to start.
+ */
+function PosterStudio() {
+  const [state, dispatch] = useReducer(reducer, INITIAL_STATE);
+  const { poster } = state;
+  const [tool, setTool] = useState<Tool>("draw");
+  const [pen, setPen] = useState<PenStyle>({ brush: "strands", size: 50 });
+  // Multiply on cream: the first mark looks plain, the second shows what
+  // blending does where they cross.
+  const [ink, setInk] = useState<Omit<InkStyle, "color"> & { color: string | null }>({
+    color: null,
+    opacity: 1,
+    mode: "multiply",
+  });
+  const [shapeKind, setShapeKind] = useState<ShapeKind>("circle");
+  const [customPaint, setCustomPaint] = useState<string | null>(null);
+  const [customPaper, setCustomPaper] = useState<string | null>(null);
+  const [palette, setPalette] = useState<Palette | null>(null);
+  const [previews, setPreviews] = useState<BrushPreviews>({});
+  const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
+  const [ready, setReady] = useState(false);
+  const [supported, setSupported] = useState(true);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [hoveredId, setHoveredId] = useState<number | null>(null);
+  const [overHandle, setOverHandle] = useState<number | null>(null);
+  const [preview, setPreview] = useState<InkStyle["mode"] | null>(null);
+  const [frameWidth, setFrameWidth] = useState(0);
+  const [keyPen, setKeyPen] = useState({ x: 0.5, y: 0, down: false });
+  const [dropping, setDropping] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [imageError, setImageError] = useState(false);
+  const [announcement, setAnnouncement] = useState("");
+
+  const frameRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const cursorRef = useRef<HTMLSpanElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const renderer = useRef<PosterRenderer | null>(null);
+  const gesture = useRef<Gesture | null>(null);
+  const itemCount = useRef(0);
+  const frame = useRef(0);
+  const titleId = useId();
+  const hintId = useId();
+  const layoutsId = useId();
+
+  const nextId = useCallback(() => ++itemCount.current, []);
+  const ratio = formatRatio(poster.format);
+  const selected =
+    tool === "select"
+      ? poster.items.find((entry) => entry.id === selectedId)
+      : undefined;
+  const selectedIndex = selected ? poster.items.indexOf(selected) : -1;
+  const hovered =
+    tool === "select" && hoveredId !== selectedId
+      ? poster.items.find((entry) => entry.id === hoveredId)
+      : undefined;
+  const empty = !poster.items.length;
+  // What the panel shows and changes: the selection, or the next item.
+  const shownInk = selected ?? ink;
+  const shownPen = selected?.type === "stroke" ? selected : pen;
+  const shownShape = selected?.type === "shape" ? selected.shape : shapeKind;
+  const showPen = selected ? selected.type === "stroke" : tool === "draw";
+  const showShape = selected ? selected.type === "shape" : tool === "shape";
+  const showInk = Boolean(selected) || tool !== "select";
+
+  // The poster as drawn: with a blend mode under preview on the selection.
+  const shown = useMemo(
+    () =>
+      preview && selected
+        ? {
+            ...poster,
+            items: poster.items.map((entry) =>
+              entry === selected ? { ...entry, mode: preview } : entry,
+            ),
+          }
+        : poster,
+    [poster, preview, selected],
+  );
+
+  // --- Drawing. -------------------------------------------------------------
+
+  const shownRef = useRef(shown);
+  const drawNow = useCallback(() => {
+    cancelAnimationFrame(frame.current);
+    frame.current = 0;
+    const active = gesture.current;
+    const live =
+      active?.kind === "draw" || active?.kind === "shape" ? active.draft : null;
+    renderer.current?.draw(shownRef.current, live);
+  }, []);
+  const requestDraw = useCallback(() => {
+    if (!frame.current) frame.current = requestAnimationFrame(drawNow);
+  }, [drawNow]);
+
+  useEffect(() => {
+    shownRef.current = shown;
+    requestDraw();
+  }, [shown, requestDraw]);
+
+  // The renderer, the palette and the brush previews, once the page is
+  // styled; again if the GPU drops the context and gives it back.
+  useEffect(() => {
+    const canvas = canvasRef.current!;
+    const resolved = readPalette(frameRef.current!);
+    setPalette(resolved);
+    setInk((current) => ({ ...current, color: current.color ?? resolved.paints.ember }));
+    dispatch({ type: "paper", paper: resolved.papers.cream });
+
+    const start = () => {
+      try {
+        renderer.current ??= PosterRenderer.create(canvas);
+      } catch (error) {
+        console.error(error);
+        renderer.current = null;
+      }
+      const made = renderer.current;
+      setSupported(Boolean(made));
+      setReady(Boolean(made));
+      if (!made) return;
+      const density = pixelRatio();
+      const width = Math.round(PREVIEW_SIZE.width * density);
+      const height = Math.round(PREVIEW_SIZE.height * density);
+      setPreviews(
+        Object.fromEntries(
+          BRUSHES.map(({ id }) => [id, made.previewMask(id, width, height)]),
+        ),
+      );
+      drawNow();
+    };
+    const onLost = (event: Event) => {
+      // Asking for the context back: the browser restores it when it can.
+      event.preventDefault();
+      renderer.current = null;
+      setReady(false);
+    };
+    start();
+    canvas.addEventListener("webglcontextlost", onLost);
+    canvas.addEventListener("webglcontextrestored", start);
+    return () => {
+      canvas.removeEventListener("webglcontextlost", onLost);
+      canvas.removeEventListener("webglcontextrestored", start);
+      cancelAnimationFrame(frame.current);
+      frame.current = 0;
+      if (renderer.current?.dispose()) renderer.current = null;
+    };
+  }, [drawNow]);
+
+  // The layouts' thumbnails, in the poster's format.
+  useEffect(() => {
+    const made = renderer.current;
+    if (!ready || !made || !palette) return;
+    const width = Math.round(THUMBNAIL_WIDTH * pixelRatio());
+    let id = 0;
+    setThumbnails(
+      Object.fromEntries(
+        LAYOUTS.map((layout) => {
+          const { paper, items } = layoutItems(layout, palette, ratio, () => ++id);
+          const thumbnail = made.thumbnail(
+            { format: poster.format, paper, image: null, items },
+            width,
+          );
+          return [layout.id, thumbnail];
+        }),
+      ),
+    );
+  }, [ready, palette, poster.format, ratio]);
+
+  // The canvas draws at its size on screen, in device pixels. A resize
+  // clears it, so it redraws at once, not a frame later.
+  useEffect(() => {
+    const canvas = canvasRef.current!;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      const density = pixelRatio();
+      const pixelWidth = Math.round(width * density);
+      const pixelHeight = Math.round(height * density);
+      setFrameWidth(width);
+      if (canvas.width === pixelWidth && canvas.height === pixelHeight) return;
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
+      drawNow();
+    });
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, [drawNow]);
+
+  // --- Pointer. -------------------------------------------------------------
+
+  const toPoster = (event: { clientX: number; clientY: number }) => {
+    const rect = canvasRef.current!.getBoundingClientRect();
+    return {
+      x: (event.clientX - rect.left) / rect.width,
+      y: ((event.clientY - rect.top) / rect.height - 0.5) * ratio,
+    };
+  };
+
+  /** CSS pixels as poster widths. */
+  const px = (pixels: number) => (frameWidth ? pixels / frameWidth : 0);
+
+  const pressureOf = (event: PointerEvent, pen: InputPoint & { t: number } | null) => {
+    if (event.pointerType === "pen" && event.pressure > 0) {
+      return pen ? pen.p + (event.pressure - pen.p) * PEN_PRESSURE_EASE : event.pressure;
+    }
+    if (!pen) return SPEED_PRESSURE_START;
+    const point = toPoster(event);
+    const seconds = Math.max(event.timeStamp - pen.t, 1) / 1000;
+    const speed = Math.hypot(point.x - pen.x, point.y - pen.y) / seconds;
+    const target = Math.max(SPEED_PRESSURE_MIN, 1 - speed / SPEED_LIGHTEST);
+    return pen.p + (target - pen.p) * SPEED_PRESSURE_EASE;
+  };
+
+  /** The ink for a new item, once the palette has given it a color. */
+  const newInk = (): InkStyle | null =>
+    ink.color ? { color: ink.color, opacity: ink.opacity, mode: ink.mode } : null;
+
+  /** Starts a stroke at a point, in the panel's settings. */
+  const beginStroke = (source: number | "keyboard", point: InputPoint, t: number) => {
+    const style = newInk();
+    if (!style || !renderer.current) return false;
+    gesture.current = {
+      kind: "draw",
+      source,
+      draft: { type: "stroke", ...pen, ...style, seed: newSeed(), points: [point], dx: 0, dy: 0 },
+      pen: { ...point, t },
+    };
+    requestDraw();
+    return true;
+  };
+
+  /** Ends the stroke in progress, keeping it if it draws anything. */
+  const finishStroke = () => {
+    const active = gesture.current;
+    if (active?.kind !== "draw") return false;
+    gesture.current = null;
+    const { draft } = active;
+    // A ribbon needs some length to lay its strip along.
+    if (brushById(draft.brush).kind === "ribbon" && draft.points.length < 2) {
+      requestDraw();
+      return false;
+    }
+    dispatch({ type: "add", item: { ...draft, id: nextId() } });
+    requestDraw();
+    return true;
+  };
+
+  /** Which handle of the selected shape, if any, is under a point. */
+  const handleAt = (x: number, y: number) => {
+    if (selected?.type !== "shape") return null;
+    const reach = px(HANDLE_REACH_PX);
+    const index = cornersOf(selected).findIndex(
+      ([cx, cy]) => Math.hypot(cx - x, cy - y) <= reach,
+    );
+    return index < 0 ? null : index;
+  };
+
+  const select = (target: Item | undefined) => {
+    setSelectedId(target?.id ?? null);
+    setAnnouncement(target ? describe(target) : "Nothing selected");
+  };
+
+  const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (gesture.current || event.button !== 0) return;
+    const point = toPoster(event);
+    const capture = () => frameRef.current!.setPointerCapture(event.pointerId);
+
+    if (tool === "draw") {
+      const p = pressureOf(event.nativeEvent, null);
+      if (beginStroke(event.pointerId, { ...point, p }, event.timeStamp)) capture();
+      return;
+    }
+
+    if (tool === "shape") {
+      const style = newInk();
+      if (!style) return;
+      gesture.current = {
+        kind: "shape",
+        source: event.pointerId,
+        from: [point.x, point.y],
+        draft: { type: "shape", shape: shapeKind, x: point.x, y: point.y, w: 0, h: 0, angle: 0, ...style },
+      };
+      capture();
+      return;
+    }
+
+    // Select: a handle resizes the selected shape; an item moves.
+    const handle = handleAt(point.x, point.y);
+    if (handle !== null && selected?.type === "shape") {
+      const [cx, cy] = [
+        [1, 1],
+        [-1, 1],
+        [-1, -1],
+        [1, -1],
+      ][handle];
+      dispatch({ type: "settle" });
+      gesture.current = {
+        kind: "resize",
+        source: event.pointerId,
+        shape: selected,
+        anchor: [(cx * selected.w) / 2, (cy * selected.h) / 2],
+      };
+      capture();
+      return;
+    }
+    const hit = itemAt(poster.items, point.x, point.y, px(PICK_SLACK_PX));
+    select(hit);
+    if (!hit) return;
+    dispatch({ type: "settle" });
+    gesture.current = {
+      kind: "move",
+      source: event.pointerId,
+      id: hit.id,
+      from: [point.x, point.y],
+      start: hit.type === "shape" ? [hit.x, hit.y] : [hit.dx, hit.dy],
+    };
+    capture();
+  };
+
+  const moveCursor = (event: React.PointerEvent<HTMLDivElement>) => {
+    const cursor = cursorRef.current;
+    const canvas = canvasRef.current;
+    if (!cursor || !canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    cursor.style.transform = `translate(${event.clientX - rect.left}px, ${event.clientY - rect.top}px)`;
+  };
+
+  const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType !== "touch") moveCursor(event);
+    const active = gesture.current;
+    if (!active || active.source !== event.pointerId) {
+      // Hovering in Select: which item, or handle, is under the pointer.
+      if (tool !== "select" || event.pointerType === "touch") return;
+      const { x, y } = toPoster(event);
+      const handle = handleAt(x, y);
+      const hit = handle === null ? itemAt(poster.items, x, y, px(PICK_SLACK_PX)) : undefined;
+      if (handle !== overHandle) setOverHandle(handle);
+      if ((hit?.id ?? null) !== hoveredId) setHoveredId(hit?.id ?? null);
+      return;
+    }
+
+    if (active.kind === "draw") {
+      // Every sample the browser took since the last event, not just the
+      // latest: curves stay curved at speed.
+      const samples = event.nativeEvent.getCoalescedEvents?.() ?? [];
+      for (const sample of samples.length ? samples : [event.nativeEvent]) {
+        const raw = toPoster(sample);
+        const p = pressureOf(sample, active.pen);
+        active.pen.x += (raw.x - active.pen.x) * STREAMLINE;
+        active.pen.y += (raw.y - active.pen.y) * STREAMLINE;
+        active.pen.p = p;
+        active.pen.t = sample.timeStamp;
+        const last = active.draft.points[active.draft.points.length - 1];
+        if (Math.hypot(active.pen.x - last.x, active.pen.y - last.y) >= MIN_POINT_GAP) {
+          active.draft.points.push({ x: active.pen.x, y: active.pen.y, p });
+        }
+      }
+      requestDraw();
+      return;
+    }
+
+    const point = toPoster(event);
+    if (active.kind === "shape") {
+      // The box from the press to the pointer; with Shift, a square one.
+      const [fromX, fromY] = active.from;
+      let w = point.x - fromX;
+      let h = point.y - fromY;
+      if (event.shiftKey) {
+        const side = Math.max(Math.abs(w), Math.abs(h));
+        w = Math.sign(w || 1) * side;
+        h = Math.sign(h || 1) * side;
+      }
+      active.draft = {
+        ...active.draft,
+        x: fromX + w / 2,
+        y: fromY + h / 2,
+        w: Math.abs(w),
+        h: Math.abs(h),
+      };
+      requestDraw();
+      return;
+    }
+
+    if (active.kind === "move") {
+      const dx = point.x - active.from[0];
+      const dy = point.y - active.from[1];
+      const target = poster.items.find((entry) => entry.id === active.id);
+      const change: ItemChange =
+        target?.type === "shape"
+          ? { x: active.start[0] + dx, y: active.start[1] + dy }
+          : { dx: active.start[0] + dx, dy: active.start[1] + dy };
+      dispatch({ type: "edit", id: active.id, change });
+      return;
+    }
+
+    // Resize: the box runs from the fixed opposite corner to the pointer,
+    // measured in the shape's own (turned) space.
+    const { shape, anchor } = active;
+    const [lx, ly] = toShapeSpace(shape, point.x, point.y);
+    let w = Math.max(MIN_SHAPE_SIZE, Math.abs(lx - anchor[0]));
+    let h = Math.max(MIN_SHAPE_SIZE, Math.abs(ly - anchor[1]));
+    if (event.shiftKey) {
+      const scale = Math.max(w / shape.w, h / shape.h);
+      w = shape.w * scale;
+      h = shape.h * scale;
+    }
+    const centre = fromShapeSpace(
+      shape,
+      anchor[0] + (Math.sign(lx - anchor[0]) || 1) * (w / 2),
+      anchor[1] + (Math.sign(ly - anchor[1]) || 1) * (h / 2),
+    );
+    dispatch({ type: "edit", id: shape.id, change: { w, h, x: centre[0], y: centre[1] } });
+  };
+
+  const endGesture = (event: React.PointerEvent<HTMLDivElement>) => {
+    const active = gesture.current;
+    if (!active || active.source !== event.pointerId) return;
+
+    if (active.kind === "draw") {
+      // The line ends where the pointer let go, not where smoothing had it.
+      if (event.type === "pointerup") {
+        const end = toPoster(event);
+        const last = active.draft.points[active.draft.points.length - 1];
+        if (Math.hypot(end.x - last.x, end.y - last.y) >= MIN_POINT_GAP) {
+          active.draft.points.push({ ...end, p: active.pen.p });
+        }
+      }
+      finishStroke();
+      return;
+    }
+
+    gesture.current = null;
+    if (active.kind === "shape") {
+      if (event.type !== "pointerup") {
+        requestDraw();
+        return;
+      }
+      // A click, not a drag: the shape lands at its default size there.
+      const clicked = Math.max(active.draft.w, active.draft.h) < px(CLICK_DRAG_PX);
+      const shape: ShapeItem = {
+        ...active.draft,
+        ...(clicked && {
+          x: active.from[0],
+          y: active.from[1],
+          w: DEFAULT_SHAPE_SIZE,
+          h: DEFAULT_SHAPE_SIZE,
+        }),
+        id: nextId(),
+      };
+      dispatch({ type: "add", item: shape });
+      // Like a design tool: the new shape comes selected, ready to adjust.
+      setTool("select");
+      setSelectedId(shape.id);
+      setAnnouncement(`${shapeLabel(shape.shape)} added and selected`);
+      requestDraw();
+      return;
+    }
+    dispatch({ type: "settle" });
+  };
+
+  // --- Keyboard. ------------------------------------------------------------
+
+  const describe = (target: Item) =>
+    `${poster.items.indexOf(target) + 1} of ${poster.items.length}: ${nameOf(target)}`;
+
+  /** Inside the poster's height, which a format change can shrink. */
+  const clampY = (y: number) => Math.min(ratio / 2, Math.max(-ratio / 2, y));
+
+  const describePen = (x: number, y: number) =>
+    `${Math.round(x * 100)}% across, ${Math.round((y / ratio + 0.5) * 100)}% down`;
+
+  const nudge = (target: Item, x: number, y: number) =>
+    dispatch({
+      type: "edit",
+      id: target.id,
+      change:
+        target.type === "shape"
+          ? { x: target.x + x, y: target.y + y }
+          : { dx: target.dx + x, dy: target.dy + y },
+    });
+
+  const onFrameKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const { key } = event;
+    const arrow = ARROWS[key];
+    const step = event.shiftKey ? KEY_STEP_LARGE : KEY_STEP;
+
+    if (tool === "select") {
+      const count = poster.items.length;
+      if ((key === "[" || key === "]") && count) {
+        event.preventDefault();
+        const forward = key === "]";
+        const index = selected
+          ? (selectedIndex + (forward ? 1 : -1) + count) % count
+          : forward
+            ? 0
+            : count - 1;
+        select(poster.items[index]);
+      } else if (arrow && selected) {
+        event.preventDefault();
+        nudge(selected, arrow[0] * step, arrow[1] * step);
+      } else if ((key === "Delete" || key === "Backspace") && selected) {
+        event.preventDefault();
+        deleteSelected();
+      } else if (key === "Escape" && selected) {
+        select(undefined);
+      }
+      return;
+    }
+
+    if (tool !== "draw") return;
+    if (arrow) {
+      event.preventDefault();
+      const x = Math.min(1, Math.max(0, keyPen.x + arrow[0] * step));
+      const y = clampY(keyPen.y + arrow[1] * step);
+      setKeyPen({ ...keyPen, x, y });
+      const active = gesture.current;
+      if (active?.kind === "draw" && active.source === "keyboard") {
+        active.draft.points.push({ x, y, p: 1 });
+        requestDraw();
+      }
+      setAnnouncement(describePen(x, y));
+    } else if (key === " " || key === "Enter") {
+      event.preventDefault();
+      const active = gesture.current;
+      if (active?.kind === "draw" && active.source === "keyboard") {
+        const kept = finishStroke();
+        setKeyPen({ ...keyPen, down: false });
+        setAnnouncement(kept ? "Pen up, stroke added" : "Pen up");
+      } else if (
+        !active &&
+        beginStroke("keyboard", { x: keyPen.x, y: clampY(keyPen.y), p: 1 }, event.timeStamp)
+      ) {
+        setKeyPen({ ...keyPen, y: clampY(keyPen.y), down: true });
+        setAnnouncement(`Pen down, ${describePen(keyPen.x, clampY(keyPen.y))}`);
+      }
+    } else if (key === "Escape" && gesture.current?.kind === "draw") {
+      finishStroke();
+      setKeyPen({ ...keyPen, down: false });
+      setAnnouncement("Pen up");
+    }
+  };
+
+  const onFrameBlur = () => {
+    const active = gesture.current;
+    if (active?.kind !== "draw" || active.source !== "keyboard") return;
+    finishStroke();
+    setKeyPen((current) => ({ ...current, down: false }));
+  };
+
+  // --- Panel. ---------------------------------------------------------------
+
+  const changeTool = (next: Tool) => {
+    setTool(next);
+    setHoveredId(null);
+    setOverHandle(null);
+    if (next !== "select") setSelectedId(null);
+  };
+
+  /** Changes the selection, or the settings for the next item. */
+  const changeInk = (change: Partial<InkStyle>) => {
+    if (selected) dispatch({ type: "edit", id: selected.id, change });
+    else setInk((current) => ({ ...current, ...change }));
+  };
+  const changePen = (change: Partial<PenStyle>) => {
+    if (selected) dispatch({ type: "edit", id: selected.id, change });
+    else setPen((current) => ({ ...current, ...change }));
+  };
+  const changeShape = (shape: ShapeKind) => {
+    if (selected) dispatch({ type: "edit", id: selected.id, change: { shape } });
+    else setShapeKind(shape);
+  };
+
+  const turn = (degrees: number) => {
+    if (selected?.type !== "shape") return;
+    dispatch({ type: "settle" });
+    dispatch({
+      type: "edit",
+      id: selected.id,
+      change: { angle: selected.angle + degrees * DEGREE },
+    });
+    dispatch({ type: "settle" });
+  };
+
+  // A button whose action leaves it disabled, or gone, hands focus to the
+  // poster, so a keyboard user is not dropped onto the page.
+  const handOffFocus = (button: HTMLButtonElement) => {
+    if (document.activeElement === button) {
+      frameRef.current?.focus({ preventScroll: true });
+    }
+  };
+
+  const deleteSelected = () => {
+    if (!selected) return;
+    dispatch({ type: "delete", id: selected.id });
+    setSelectedId(null);
+    setAnnouncement(`${nameOf(selected)} deleted`);
+  };
+
+  const reorder = (by: 1 | -1) => {
+    if (!selected) return;
+    dispatch({ type: "reorder", id: selected.id, by });
+    setAnnouncement(by > 0 ? "Brought forward" : "Sent backward");
+  };
+
+  const undo = () => {
+    if (!state.history.length) return;
+    dispatch({ type: "undo" });
+    setAnnouncement("Undone");
+  };
+
+  const loadLayout = (paper: string, items: Item[], name: string) => {
+    dispatch({ type: "load", paper, items });
+    setSelectedId(null);
+    setAnnouncement(name);
+  };
+
+  const onDownload = async () => {
+    const made = renderer.current;
+    if (!made || poster.paper === null) return;
+    setExporting(true);
+    await nextPaint();
+    const blob = await made.toBlob(poster);
+    setExporting(false);
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = EXPORT_NAME;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), REVOKE_AFTER_MS);
+    setAnnouncement(`Downloading ${EXPORT_NAME}`);
+  };
+
+  const takeImage = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const image = await loadImage(file);
+      dispatch({ type: "image", image });
+      setImageError(false);
+      setAnnouncement(`${file.name} is under the poster`);
+    } catch {
+      setImageError(true);
+    }
+  };
+
+  const onDragOver = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    setDropping(true);
+  };
+
+  const onDrop = (event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDropping(false);
+    takeImage(event.dataTransfer.files[0]);
+  };
+
+  // Shortcuts anywhere in the studio: Cmd/Ctrl+Z undoes; D, S and V pick a
+  // tool, except while typing into a field.
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const key = event.key.toLowerCase();
+    if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && key === "z") {
+      event.preventDefault();
+      undo();
+      return;
+    }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    // Not while typing into a field, nor in a menu: React passes a menu's
+    // keys up through its portal, where a letter is a typeahead search.
+    if (
+      event.target instanceof HTMLInputElement ||
+      !event.currentTarget.contains(event.target as Node)
+    ) {
+      return;
+    }
+    const next = TOOL_KEYS[key];
+    if (next && !gesture.current) {
+      changeTool(next);
+      setAnnouncement(`${TOOL_OPTIONS.find((option) => option.value === next)!.label} tool`);
+    }
+  };
+
+  const cursorSize = frameWidth * strokeWidth(brushById(pen.brush), pen.size);
+  const handleSize = px(HANDLE_SIZE_PX);
+  const source = sourceUrl(SOURCE_PATH);
+
+  return (
+    <div
+      className="poster-studio"
+      style={{ "--poster-ratio": ratio } as React.CSSProperties}
+      onKeyDown={onKeyDown}
+    >
+      {/* --- Layouts: places to start. --- */}
+      <aside
+        className="poster-studio-panel poster-studio-library enter"
+        style={{ "--i": 1 } as React.CSSProperties}
+        aria-labelledby={titleId}
+      >
+        <header className="poster-studio-heading">
+          <BackLink href="/#playground" />
+          <h1 id={titleId} className="poster-studio-title">
+            {item.name}
+          </h1>
+          <p className="poster-studio-subtitle">{item.meta}</p>
+        </header>
+
+        <section className="poster-studio-section" aria-labelledby={layoutsId}>
+          <h2 id={layoutsId} className="poster-studio-legend">
+            Layouts
+          </h2>
+          <Button
+            variant="outline"
+            icon={Dices}
+            disabled={!palette}
+            onClick={() => {
+              if (!palette) return;
+              const { paper, items } = randomLayout(palette, poster, ratio, nextId);
+              loadLayout(paper, items, "Random layout");
+            }}
+          >
+            Random layout
+          </Button>
+          <ul className="poster-studio-layouts">
+            {LAYOUTS.map((layout) => (
+              <li key={layout.id}>
+                <button
+                  type="button"
+                  className="poster-studio-layout"
+                  disabled={!palette}
+                  data-sound="tick"
+                  onClick={() => {
+                    if (!palette) return;
+                    const { paper, items } = layoutItems(layout, palette, ratio, nextId);
+                    loadLayout(paper, items, `${layout.name} layout`);
+                  }}
+                >
+                  <span
+                    className="poster-studio-layout-preview"
+                    style={
+                      thumbnails[layout.id]
+                        ? { backgroundImage: `url(${thumbnails[layout.id]})` }
+                        : undefined
+                    }
+                  />
+                  <span className="poster-studio-layout-name">{layout.name}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        {source && (
+          <p className="poster-studio-source">
+            <a href={source} target="_blank" rel="noreferrer" data-sound="swoosh">
+              View source
+            </a>
+          </p>
+        )}
+      </aside>
+
+      {/* --- The poster. --- */}
+      <div className="poster-studio-workspace">
+        <div
+          className="poster-studio-toolbar enter"
+          style={{ "--i": 2 } as React.CSSProperties}
+        >
+          <div className="poster-studio-tools">
+            <VariantSwitcher
+              label="Tool"
+              options={TOOL_OPTIONS}
+              value={tool}
+              onChange={changeTool}
+            />
+          </div>
+          <IconButton
+            variant="ghost"
+            icon={Undo2}
+            aria-label="Undo"
+            disabled={!state.history.length}
+            onClick={(event) => {
+              if (state.history.length === 1) handOffFocus(event.currentTarget);
+              undo();
+            }}
+          />
+        </div>
+
+        <div className="poster-studio-stage">
+          <div
+            ref={frameRef}
+            className="poster-studio-frame enter"
+            role="application"
+            aria-label="Poster"
+            aria-describedby={hintId}
+            tabIndex={0}
+            data-tool={tool}
+            data-over={overHandle !== null ? "handle" : hovered || (selected && hoveredId === selected.id) ? "item" : undefined}
+            data-dropping={dropping || undefined}
+            style={{ "--i": 3 } as React.CSSProperties}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={endGesture}
+            onPointerCancel={endGesture}
+            onLostPointerCapture={endGesture}
+            onContextMenu={(event) => event.preventDefault()}
+            onKeyDown={onFrameKeyDown}
+            onBlur={onFrameBlur}
+            onDragOver={onDragOver}
+            onDragLeave={() => setDropping(false)}
+            onDrop={onDrop}
+          >
+            <canvas ref={canvasRef} className="poster-studio-canvas" aria-hidden="true" />
+            <svg
+              className="poster-studio-marks"
+              viewBox={`0 ${-ratio / 2} 1 ${ratio}`}
+              preserveAspectRatio="none"
+              aria-hidden="true"
+              focusable="false"
+            >
+              {hovered && (
+                <path className="poster-studio-outline" data-hovered="" d={outlineOf(hovered)} />
+              )}
+              {selected && <path className="poster-studio-outline" d={outlineOf(selected)} />}
+              {selected?.type === "shape" &&
+                cornersOf(selected).map(([x, y], index) => (
+                  <rect
+                    key={index}
+                    className="poster-studio-handle"
+                    x={x - handleSize / 2}
+                    y={y - handleSize / 2}
+                    width={handleSize}
+                    height={handleSize}
+                  />
+                ))}
+            </svg>
+            <span
+              ref={cursorRef}
+              className="poster-studio-cursor"
+              aria-hidden="true"
+              style={{ "--cursor-size": `${cursorSize}px` } as React.CSSProperties}
+            />
+            <span
+              className="poster-studio-key-pen"
+              aria-hidden="true"
+              data-down={keyPen.down || undefined}
+              style={
+                {
+                  "--cursor-size": `${cursorSize}px`,
+                  left: `${keyPen.x * 100}%`,
+                  top: `${(clampY(keyPen.y) / ratio + 0.5) * 100}%`,
+                } as React.CSSProperties
+              }
+            />
+            {!supported && (
+              <p className="poster-studio-unsupported">
+                This poster draws with WebGL 2, which this browser doesn’t offer.
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* --- The inspector: the selection, or what comes next. --- */}
+      <aside
+        className="poster-studio-panel poster-studio-inspector enter"
+        style={{ "--i": 4 } as React.CSSProperties}
+        aria-label="Poster settings"
+      >
+        <div className="poster-studio-settings">
+          <SoundToggle />
+          <ThemeToggle />
+        </div>
+
+        {tool === "select" && (
+          <section className="poster-studio-section poster-studio-selection" aria-label="Selection">
+            <p className="poster-studio-selection-text">
+              {selected
+                ? `${nameOf(selected)}, ${selectedIndex + 1} of ${poster.items.length}`
+                : empty
+                  ? "Draw or add a shape first, then select it here to edit it."
+                  : "Select a stroke or a shape on the poster to edit it."}
+            </p>
+            {selected && (
+              <div className="poster-studio-row">
+                <IconButton
+                  variant="ghost"
+                  icon={ArrowUp}
+                  aria-label="Bring forward"
+                  disabled={selectedIndex === poster.items.length - 1}
+                  onClick={() => reorder(1)}
+                />
+                <IconButton
+                  variant="ghost"
+                  icon={ArrowDown}
+                  aria-label="Send backward"
+                  disabled={selectedIndex === 0}
+                  onClick={() => reorder(-1)}
+                />
+                <IconButton
+                  variant="ghost"
+                  icon={Trash2}
+                  aria-label={`Delete ${nameOf(selected).toLowerCase()}`}
+                  onClick={(event) => {
+                    handOffFocus(event.currentTarget);
+                    deleteSelected();
+                  }}
+                />
+              </div>
+            )}
+          </section>
+        )}
+
+        {showPen && (
+          <Section title="Pen">
+            <BrushPicker
+              value={shownPen.brush}
+              onChange={(brush) => changePen({ brush })}
+              previews={previews}
+            />
+            <div className="poster-studio-field">
+              <span className="poster-studio-caption" aria-hidden="true">
+                Size
+              </span>
+              <Slider
+                label="Size"
+                value={shownPen.size}
+                onChange={(size) => changePen({ size: Math.round(size) })}
+                celebrate={false}
+              />
+            </div>
+          </Section>
+        )}
+
+        {showShape && (
+          <Section title="Shape">
+            <VariantSwitcher
+              label="Shape"
+              options={SHAPE_OPTIONS}
+              value={shownShape}
+              onChange={changeShape}
+            />
+            {selected?.type === "shape" ? (
+              <div className="poster-studio-row">
+                <Button variant="ghost" icon={RotateCcw} onClick={() => turn(-TURN_STEP)}>
+                  Turn left
+                </Button>
+                <Button variant="ghost" icon={RotateCw} onClick={() => turn(TURN_STEP)}>
+                  Turn right
+                </Button>
+              </div>
+            ) : (
+              <p className="poster-studio-note">
+                Drag on the poster to draw the shape, or click to drop one.
+                Hold Shift to keep it even.
+              </p>
+            )}
+          </Section>
+        )}
+
+        {showInk && (
+          <Section title="Ink">
+            <BlendPicker
+              value={shownInk.mode}
+              onChange={(mode) => changeInk({ mode })}
+              onPreview={selected ? setPreview : undefined}
+            />
+            <div className="poster-studio-field">
+              <span className="poster-studio-caption" aria-hidden="true">
+                Opacity
+              </span>
+              <Slider
+                label="Opacity"
+                value={shownInk.opacity * 100}
+                onChange={(opacity) => changeInk({ opacity: Math.round(opacity) / 100 })}
+                celebrate={false}
+              />
+            </div>
+            <Swatches
+              legend="Color"
+              swatches={PAINTS}
+              token={paintToken}
+              colors={palette?.paints ?? null}
+              value={shownInk.color}
+              customColor={customPaint}
+              customLabel="Custom color"
+              onPick={(color, custom) => {
+                if (custom) setCustomPaint(color);
+                changeInk({ color });
+              }}
+            />
+          </Section>
+        )}
+
+        <Section title="Poster">
+          <VariantSwitcher
+            label="Format"
+            options={[...FORMATS]}
+            value={poster.format}
+            onChange={(format) => dispatch({ type: "format", format })}
+          />
+          <Swatches
+            legend="Paper"
+            swatches={PAPERS}
+            token={paperToken}
+            colors={palette?.papers ?? null}
+            value={poster.paper}
+            customColor={customPaper}
+            customLabel="Custom paper"
+            onPick={(paper, custom) => {
+              if (custom) setCustomPaper(paper);
+              dispatch({ type: "paper", paper });
+            }}
+          />
+          <div className="poster-studio-row">
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              className="sr-only"
+              tabIndex={-1}
+              aria-hidden="true"
+              onChange={(event) => {
+                takeImage(event.target.files?.[0]);
+                event.target.value = "";
+              }}
+            />
+            <Button variant="outline" icon={ImagePlus} onClick={() => fileRef.current?.click()}>
+              {poster.image ? "Replace image" : "Add image"}
+            </Button>
+            {poster.image && (
+              <Button
+                variant="ghost"
+                icon={X}
+                onClick={(event) => {
+                  handOffFocus(event.currentTarget);
+                  dispatch({ type: "image", image: null });
+                  setAnnouncement("Image removed");
+                }}
+              >
+                Remove image
+              </Button>
+            )}
+            {imageError && (
+              <p className="poster-studio-error" role="alert">
+                That file isn’t an image this browser can open.
+              </p>
+            )}
+          </div>
+        </Section>
+
+        <div className="poster-studio-actions">
+          <Button
+            variant="ghost"
+            icon={Shuffle}
+            disabled={empty || !palette}
+            onClick={() => {
+              if (!palette) return;
+              const { paper, items } = remix(poster, palette);
+              loadLayout(paper, items, "Remixed the colors and blend modes");
+            }}
+          >
+            Remix
+          </Button>
+          <Button
+            variant="ghost"
+            icon={Trash2}
+            disabled={empty}
+            data-sound="swoosh"
+            onClick={(event) => {
+              handOffFocus(event.currentTarget);
+              dispatch({ type: "clear" });
+              setSelectedId(null);
+              setAnnouncement("Poster cleared");
+            }}
+          >
+            Clear
+          </Button>
+          <Button
+            variant="solid"
+            icon={Download}
+            disabled={(empty && !poster.image) || !supported}
+            isLoading={exporting}
+            data-sound="send"
+            onClick={onDownload}
+          >
+            Download PNG
+          </Button>
+        </div>
+      </aside>
+
+      <p id={hintId} className="sr-only">
+        D, S and V pick the Draw, Shape and Select tools. Draw with a mouse,
+        a finger or a pen: a pen’s pressure sets the line’s weight, and
+        otherwise your speed does. With the keyboard, the arrow keys move
+        the pen, Shift moves it further, and Space or Enter puts it down and
+        lifts it. With Shape, drag to draw a shape or click to drop one. With
+        Select, click a stroke or a shape to edit it, drag it to move it,
+        and drag a corner of a shape to resize it; the square brackets step
+        through them, the arrow keys nudge the selection, Delete removes it
+        and Escape lets it go. Command or Control Z undoes. Drop an image on
+        the poster to draw over it.
+      </p>
+      <p role="status" className="sr-only">
+        {announcement}
+      </p>
+    </div>
+  );
+}
+
+export default PosterStudio;

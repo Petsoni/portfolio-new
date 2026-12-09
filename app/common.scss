@@ -35,9 +35,9 @@ legend,
 li,
 dt,
 dd {
-  font-size: 14px;
+  font-size: var(--text-body);
   letter-spacing: var(--tracking-body);
-  line-height: 21px;
+  line-height: var(--leading-body);
 }
 
 h1,

@@ -105,10 +105,10 @@ $tactile-none: 0 1px 1px transparent, 0 2px 1px transparent,
     0 0 28px 6px #{rgba($orange-500, 0.18)};
   --shadow-spotlight-spark: 0 0 3px 1px #{rgba($orange-200, 0.8)};
 
-  // Grid Paint (playground): the swatches, and the color the custom picker
-  // starts on. Paint is the visitor's picture, not the site's chrome, so it
-  // is the same in both themes; ink and chalk give each theme a color that
-  // stands out on its canvas.
+  // Grid Paint and Poster Studio (playground): the swatches, and the color
+  // the custom picker starts on. Paint is the visitor's picture, not the
+  // site's chrome, so it is the same in both themes; ink and chalk give each
+  // theme a color that stands out on its canvas.
   --paint-ink: #{$gray-950};
   --paint-chalk: #{$white};
   --paint-red: #{$red-500};
@@ -118,6 +118,20 @@ $tactile-none: 0 1px 1px transparent, 0 2px 1px transparent,
   --paint-blue: #{$blue-500};
   --paint-pink: #{$pink-500};
   --paint-custom: #{$teal-500};
+
+  // Poster Studio (playground): the papers a poster can be printed on, and
+  // the color the custom paper starts on. The visitor's picture too, so the
+  // same in both themes.
+  --poster-paper-cream: #{$cream-100};
+  --poster-paper-newsprint: #{$gray-100};
+  --poster-paper-ink: #{$gray-950};
+  --poster-paper-ember: #{$orange-600};
+  --poster-paper-cobalt: #{$blue-600};
+  --poster-paper-lemon: #{$yellow-400};
+  --poster-paper-custom: #{$blue-900};
+  // The brush's outline on the poster: white, drawn in difference, so it
+  // inverts whatever is under it and shows on any paint.
+  --poster-cursor: #{$white};
 }
 
 @mixin dark {
