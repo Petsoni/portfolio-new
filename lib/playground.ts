@@ -1,8 +1,11 @@
 // The playground's components: one entry per showcase page. Shared by the
 // home page's Playground section and each page's social preview image.
+// A `hidden` entry is left out of the home list; its page and preview stay
+// reachable by URL.
 export const playgroundItems = [
   {
     id: "buttons",
+    hidden: true,
     name: "Buttons",
     meta: "Tactile button set",
     href: "/playground/buttons",
@@ -27,6 +30,7 @@ export const playgroundItems = [
   },
   {
     id: "multistate-button",
+    hidden: true,
     name: "Multistate Button",
     meta: "Stateful action button",
     href: "/playground/multistate-button",

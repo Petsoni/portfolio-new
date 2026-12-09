@@ -2,6 +2,10 @@ import React from "react";
 import TransitionLink from "@/app/components/TransitionLink";
 import { playgroundItems } from "@/lib/playground";
 
+const visibleItems = playgroundItems.filter(
+  (item) => !("hidden" in item && item.hidden),
+);
+
 function PlaygroundSection() {
   return (
     <section
@@ -11,7 +15,7 @@ function PlaygroundSection() {
     >
       <h2>Playground</h2>
       <div className="experience-list">
-        {playgroundItems.map((item) => (
+        {visibleItems.map((item) => (
           <TransitionLink
             key={item.id}
             href={item.href}
