@@ -36,6 +36,12 @@ export const playgroundItems = [
     href: "/playground/multistate-button",
   },
   {
+    id: "poster-studio",
+    name: "Poster Studio",
+    meta: "WebGL poster maker",
+    href: "/playground/poster-studio",
+  },
+  {
     id: "slider",
     name: "Slider",
     meta: "Magnetic range control",

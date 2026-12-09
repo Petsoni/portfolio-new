@@ -78,9 +78,11 @@ body {
   // area out to this.
   --tap-target: 44px;
 
-  // Type. The lede is for a line that leads (a case study's summary, the
-  // footer's email): larger than body copy (14px), well under the section
-  // headings (22px).
+  // Type. Body copy, and the lede: a line that leads (a case study's
+  // summary, the footer's email), larger than body copy, well under the
+  // section headings (22px).
+  --text-body: 14px;
+  --leading-body: 21px;
   --text-lede: 16px;
   --leading-lede: 24px;
   // Tracking per size, tuned for the loaded face (Geist): the larger the

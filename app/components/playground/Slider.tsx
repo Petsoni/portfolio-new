@@ -112,6 +112,18 @@ interface SliderProps {
   snap?: boolean;
   /** Starting value, 0–100. */
   defaultValue?: number;
+  /**
+   * The value, 0–100, when the owner keeps it: a change from outside glides
+   * the fill there. Leave it out and the slider keeps its own.
+   */
+  value?: number;
+  /** Called with each value the visitor sets, 0–100. */
+  onChange?: (value: number) => void;
+  /**
+   * Whether landing on 100% celebrates (the blue tint, the spark weave, the
+   * chord). Off for a slider that often rests at 100%, such as an opacity.
+   */
+  celebrate?: boolean;
   /** Accessible name for the slider. */
   label?: string;
 }
@@ -128,16 +140,25 @@ interface SliderProps {
 function Slider({
   snap = false,
   defaultValue = 45,
+  value: ownerValue,
+  onChange,
+  celebrate = true,
   label = "Percentage",
 }: SliderProps) {
+  const startValue = ownerValue ?? defaultValue;
   const trackRef = useRef<HTMLDivElement>(null);
   const readoutRef = useRef<HTMLParagraphElement>(null);
   const weaveRef = useRef<HTMLCanvasElement>(null);
   const draggingRef = useRef(false);
   // Mirror of `value` for pointer handlers and effects, so they never read a
   // stale render's value mid-drag.
-  const valueRef = useRef(defaultValue);
-  const [value, setValue] = useState(defaultValue);
+  const valueRef = useRef(startValue);
+  const [value, setValue] = useState(startValue);
+  // The latest onChange, for the effects that set a value.
+  const onChangeRef = useRef(onChange);
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  });
   // Reactive twin of draggingRef — keeps the handle visible via the track's
   // data attribute even when pointer capture carries the drag off-element.
   const [dragging, setDragging] = useState(false);
@@ -146,7 +167,7 @@ function Slider({
   // The fill's width in percent — the single source of truth every visual
   // reads from: the fill itself, the counting readout, the readout's lift,
   // and the ticks ducking under the edge.
-  const fillPct = useMotionValue(defaultValue);
+  const fillPct = useMotionValue(startValue);
   const fillWidth = useMotionTemplate`${fillPct}%`;
   // The fill's 8px right rounding eases into the track's 12px as it closes
   // in on the far edge, so the corners meet flush at 100%.
@@ -216,7 +237,7 @@ function Slider({
   // boundary — whenever the number says "100%", the bar celebrates. No
   // hysteresis needed: no pointer pixel, keyboard step, or detent can rest
   // exactly on 99.5.
-  const maxedRef = useRef(defaultValue >= 99.5);
+  const maxedRef = useRef(celebrate && startValue >= 99.5);
   const [maxed, setMaxed] = useState(maxedRef.current);
   // The fanfare re-arms only once the fill clearly leaves the max zone, so
   // pixel wiggles across the boundary re-tint the bar but never replay the
@@ -224,7 +245,7 @@ function Slider({
   const chimeArmedRef = useRef(true);
   useMotionValueEvent(fillPct, "change", (v) => {
     if (v < 97) chimeArmedRef.current = true;
-    const next = v >= 99.5;
+    const next = celebrate && v >= 99.5;
     if (next === maxedRef.current) return;
     maxedRef.current = next;
     setMaxed(next);
@@ -259,11 +280,12 @@ function Slider({
   // ticking ~60 dots is negligible, and never pausing means the braid keeps
   // its phase across every exit and re-entry — while CSS opacity shows it
   // only at 100%. Under reduced motion it renders a single still frame.
+  // A slider that doesn't celebrate has no weave to run.
   useEffect(() => {
     const canvas = weaveRef.current;
     const track = trackRef.current;
     const ctx = canvas?.getContext("2d");
-    if (!canvas || !track || !ctx) return;
+    if (!celebrate || !canvas || !track || !ctx) return;
 
     const reducedMotionQuery = matchMedia("(prefers-reduced-motion: reduce)");
     // The sparks' color is the theme's accent, read from the canvas's CSS
@@ -374,7 +396,7 @@ function Slider({
       darkQuery.removeEventListener("change", refreshInk);
       themeObserver.disconnect();
     };
-  }, []);
+  }, [celebrate]);
 
   // Lifted, the readout's center moves from the track's middle to just above
   // its top edge.
@@ -387,6 +409,7 @@ function Slider({
     if (target === valueRef.current) return;
     valueRef.current = target;
     setValue(target);
+    onChange?.(target);
     if (reducedMotion) fillPct.jump(target);
     else animate(fillPct, target, opts.detent ? detentSpring : jumpSpring);
     if (opts.detent) {
@@ -400,6 +423,7 @@ function Slider({
     const target = clamp(next);
     valueRef.current = target;
     setValue(target);
+    onChange?.(target);
     if (reducedMotion) fillPct.jump(target);
     else animate(fillPct, target, followSpring);
   };
@@ -412,9 +436,22 @@ function Slider({
     if (target === valueRef.current) return;
     valueRef.current = target;
     setValue(target);
+    onChangeRef.current?.(target);
     if (reducedMotion) fillPct.jump(target);
     else animate(fillPct, target, detentSpring);
   }, [snap, reducedMotion, fillPct]);
+
+  // The owner's value changed (not by this slider's hand, which already
+  // matches it): glide there, as a keyboard jump does. Never mid-drag.
+  useEffect(() => {
+    if (ownerValue === undefined || draggingRef.current) return;
+    const target = clamp(ownerValue);
+    if (target === valueRef.current) return;
+    valueRef.current = target;
+    setValue(target);
+    if (reducedMotion) fillPct.jump(target);
+    else animate(fillPct, target, jumpSpring);
+  }, [ownerValue, reducedMotion, fillPct]);
 
   const pointerX = (event: React.PointerEvent<HTMLDivElement>) => {
     const track = event.currentTarget;
@@ -574,7 +611,7 @@ function Slider({
           />
           {/* Max-state weave — the engine effect above draws into this; CSS
               fades it in with data-maxed. */}
-          <canvas ref={weaveRef} className="slider-weave" />
+          {celebrate && <canvas ref={weaveRef} className="slider-weave" />}
           <motion.span className="slider-handle" style={{ left: handleLeft }} />
         </div>
       </motion.div>

@@ -1,0 +1,804 @@
+// ---------------------------------------------------------------------------
+// Poster Studio — a full-window workspace. Three floating panels on the
+// sunken surface: layouts on the left, the tool bar and the poster in the
+// middle, the inspector on the right. Narrower than $stack-below, they
+// stack in that order and the studio scrolls.
+// ---------------------------------------------------------------------------
+
+$library-width: 248px;
+// Wide enough for the six shapes on one row of the switcher.
+$inspector-width: 312px;
+$tools-width: 264px;
+// Below this width the three columns stack.
+$stack-below: 1024px;
+// Stacked, the poster is never taller than this much of the screen.
+$stage-stacked-height: 78svh;
+// Stacked, the layouts scroll sideways at this width each.
+$layout-stacked-width: 112px;
+// Panels are concentric with the controls inside them.
+$panel-radius: calc(var(--radius-control) + var(--space-1));
+
+// The brush outline never shrinks past this, so a fine brush still shows.
+$cursor-min: 6px;
+// The turn arrow's size, and the angle readout's place below and right of
+// the pointer.
+$turn-cursor-size: 24px;
+$angle-offset: 20px;
+// An outline drawn round an item.
+$outline-width: 1.5px;
+$outline-dash: 4px 3px;
+// A hovered item's outline shows at this strength, the selected one's in
+// full.
+$hover-outline-opacity: 0.5;
+// The selection box's fill, under its dashed edge.
+$marquee-fill-opacity: 0.08;
+// A centre guide shows at this strength until what moves sits on it.
+$guide-idle-opacity: 0.35;
+
+// A swatch: a dot in a tap-sized target; picked, a ring $ring-gap outside.
+$swatch-dot: 28px;
+$swatch-border: 1px;
+$ring-gap: 2px;
+$ring-width: 2px;
+// The custom swatch's badge, and the plus in it.
+$badge-size: 16px;
+$badge-icon: 12px;
+
+// Brush previews keep the masks' 4 : 1 shape (PREVIEW_SIZE in the TSX).
+$preview-aspect: 4;
+$trigger-preview-width: 72px;
+$menu-preview-width: 200px;
+$check-size: 16px;
+// Above the studio, like the playground's Dropdown panel.
+$menu-layer: 20;
+// The menu grows in from just under full size.
+$menu-enter-scale: 0.96;
+
+// The studio takes the whole window: the site's header and footer step
+// aside (its two settings move into the inspector), and the page stops
+// scrolling under it.
+body:has(.poster-studio) {
+  overflow: hidden;
+
+  .site-header,
+  .site-footer {
+    display: none;
+  }
+}
+
+.poster-studio {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  grid-template-columns: $library-width minmax(0, 1fr) $inspector-width;
+  grid-template-rows: minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--surface-sunken);
+
+  // Stacked, each row is as tall as what is in it (the panels' zero
+  // min-height, there for scrolling beside the poster, would let the rows
+  // squeeze into the window), and the studio scrolls.
+  @media (max-width: $stack-below) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    grid-auto-rows: max-content;
+    overflow-y: auto;
+  }
+}
+
+.poster-studio-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-4);
+  border: 1px solid var(--line-subtle);
+  border-radius: $panel-radius;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-tactile);
+
+  @media (max-width: $stack-below) {
+    overflow: visible;
+  }
+}
+
+// --- Library: title and layouts ---------------------------------------------
+
+.poster-studio-heading {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+// The page's h1, set small: in a tool, the work is the headline.
+.poster-studio-title {
+  margin-top: var(--space-2);
+  font-size: var(--text-lede);
+  line-height: var(--leading-lede);
+  letter-spacing: var(--tracking-body);
+  text-box: none;
+}
+
+.poster-studio-subtitle {
+  color: var(--ink-muted);
+}
+
+.poster-studio-layouts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  @media (max-width: $stack-below) {
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: $layout-stacked-width;
+    overflow-x: auto;
+  }
+}
+
+.poster-studio-layout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: 100%;
+  padding: var(--space-1);
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-control);
+  background: var(--surface-fill);
+  color: var(--ink-muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    color var(--duration-ui) var(--ease-out),
+    background-color var(--duration-ui) var(--ease-out);
+
+  @media (hover: hover) {
+    &:hover:not(:disabled) {
+      background: var(--surface-fill-strong);
+      color: var(--ink-heading);
+    }
+  }
+
+  // Pressed, it sinks like the site's buttons, and springs back.
+  @media (prefers-reduced-motion: no-preference) {
+    transition:
+      color var(--duration-ui) var(--ease-out),
+      background-color var(--duration-ui) var(--ease-out),
+      transform var(--duration-release) var(--ease-spring);
+
+    &:active:not(:disabled) {
+      transform: scale(var(--press-scale));
+      transition-duration: var(--duration-press);
+    }
+  }
+
+  &:disabled {
+    cursor: default;
+    opacity: var(--opacity-disabled);
+  }
+}
+
+.poster-studio-layout-preview {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / var(--poster-ratio);
+  border-radius: calc(var(--radius-control) - var(--space-1));
+  background: var(--surface-fill-strong) center / cover no-repeat;
+}
+
+.poster-studio-layout-name {
+  padding: 0 var(--space-1) var(--space-1);
+  font-weight: 500;
+}
+
+.poster-studio-source {
+  margin-top: auto;
+
+  a {
+    font-weight: 500;
+    text-decoration: underline;
+    text-underline-position: from-font;
+  }
+}
+
+// --- Workspace: the tool bar and the poster ---------------------------------
+
+.poster-studio-workspace {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  justify-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 0;
+}
+
+.poster-studio-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  padding: var(--space-1);
+  border: 1px solid var(--line-subtle);
+  border-radius: $panel-radius;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-tactile);
+}
+
+.poster-studio-tools {
+  width: $tools-width;
+  max-width: 100%;
+}
+
+// The poster is as large as the stage allows, in its format's shape.
+// Stacked, the stage is as tall as the poster, which fills its width up
+// to $stage-stacked-height tall.
+.poster-studio-stage {
+  --stage-height: 100cqh;
+  container-type: size;
+  justify-self: stretch;
+  display: grid;
+  place-items: center;
+  min-height: 0;
+
+  @media (max-width: $stack-below) {
+    --stage-height: #{$stage-stacked-height};
+    container-type: inline-size;
+  }
+}
+
+.poster-studio-frame {
+  position: relative;
+  width: min(100cqw, calc(var(--stage-height) / var(--poster-ratio)));
+  aspect-ratio: 1 / var(--poster-ratio);
+  overflow: hidden;
+  border-radius: var(--radius-control);
+  // A ring, not a border: a border would take from the canvas and bend
+  // its shape off the format's.
+  box-shadow:
+    0 0 0 1px var(--line-border),
+    var(--shadow-tactile);
+  cursor: crosshair;
+  // A finger on the poster draws instead of scrolling the page.
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+
+  &[data-tool="select"] {
+    cursor: default;
+  }
+
+  &[data-over="item"] {
+    cursor: move;
+  }
+
+  // A grip's resize cursor faces the way the grip does, the shape's turn
+  // included (see resizeCursor).
+  &[data-over="handle"] {
+    cursor: var(--resize-cursor, nwse-resize);
+  }
+
+  // Just outside a corner the turn arrow stands in for the pointer.
+  &[data-over="rotate"] {
+    cursor: none;
+  }
+
+  // An image dragged over the poster: the drop zone shows.
+  &[data-dropping] {
+    outline: var(--focus-ring-width) dashed var(--accent);
+    outline-offset: var(--focus-ring-offset);
+  }
+}
+
+// The frame takes every pointer event; nothing inside is a target.
+.poster-studio-canvas,
+.poster-studio-marks,
+.poster-studio-guides {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+// Marks over the poster are white, drawn in difference: they invert what
+// is under them, so they show on any paint.
+.poster-studio-marks {
+  mix-blend-mode: difference;
+}
+
+.poster-studio-outline {
+  fill: none;
+  stroke: var(--poster-cursor);
+  stroke-width: $outline-width;
+  stroke-dasharray: $outline-dash;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+
+  &[data-hovered] {
+    opacity: $hover-outline-opacity;
+  }
+}
+
+// A group's frame, round the items' own dashed outlines, is solid.
+.poster-studio-frame-box {
+  stroke-dasharray: none;
+}
+
+.poster-studio-handle {
+  fill: var(--poster-cursor);
+}
+
+.poster-studio-marquee {
+  fill: var(--poster-cursor);
+  fill-opacity: $marquee-fill-opacity;
+  stroke: var(--poster-cursor);
+  stroke-width: $outline-width;
+  stroke-dasharray: $outline-dash;
+  vector-effect: non-scaling-stroke;
+}
+
+// The poster's centre lines while items move: faint, and solid when what
+// moves sits on one (it snaps there). In their own color, not difference:
+// a guide is a signal, the same on any paint.
+.poster-studio-guide {
+  stroke: var(--poster-guide);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+  opacity: $guide-idle-opacity;
+  transition: opacity var(--duration-ui) var(--ease-out);
+
+  &[data-aligned] {
+    opacity: 1;
+  }
+}
+
+// The brush's outline under a mouse or pen, as wide as the brush. Script
+// moves it with a transform; it fades in while the pointer is over the
+// poster in Draw.
+.poster-studio-cursor {
+  --cursor-diameter: max(var(--cursor-size), #{$cursor-min});
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--cursor-diameter);
+  height: var(--cursor-diameter);
+  margin: calc(var(--cursor-diameter) / -2);
+  border: 1px solid var(--poster-cursor);
+  border-radius: 50%;
+  mix-blend-mode: difference;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--duration-ui) var(--ease-out);
+
+  @media (hover: hover) {
+    .poster-studio-frame[data-tool="draw"]:hover & {
+      opacity: 1;
+    }
+  }
+}
+
+// The turn arrow: curved round the corner it turns from, white in
+// difference like the other marks. Script moves it (translate); its turn
+// follows the corner and the shape's angle (rotate).
+.poster-studio-turn-cursor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: $turn-cursor-size;
+  height: $turn-cursor-size;
+  margin: calc(#{$turn-cursor-size} / -2);
+  color: var(--poster-cursor);
+  mix-blend-mode: difference;
+  pointer-events: none;
+  rotate: var(--glyph-turn);
+  opacity: 0;
+
+  .poster-studio-frame[data-over="rotate"] & {
+    opacity: 1;
+  }
+
+  svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+}
+
+// The angle while a shape turns, in a small tag beside the pointer.
+.poster-studio-angle {
+  position: absolute;
+  top: $angle-offset;
+  left: $angle-offset;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-control);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-tactile);
+  color: var(--ink-heading);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+// The keyboard pen: the same outline where the arrow keys have it, shown
+// only while the poster has keyboard focus. Filled while the pen is down.
+.poster-studio-key-pen {
+  --cursor-diameter: max(var(--cursor-size), #{$cursor-min});
+  position: absolute;
+  width: var(--cursor-diameter);
+  height: var(--cursor-diameter);
+  border: 1px solid var(--poster-cursor);
+  border-radius: 50%;
+  mix-blend-mode: difference;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  opacity: 0;
+
+  &[data-down] {
+    background: var(--poster-cursor);
+  }
+
+  .poster-studio-frame[data-tool="draw"]:focus-visible & {
+    opacity: 1;
+  }
+}
+
+.poster-studio-unsupported {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: var(--space-8);
+  text-align: center;
+  background: var(--surface-fill);
+}
+
+// --- Inspector --------------------------------------------------------------
+
+.poster-studio-inspector {
+  gap: var(--space-8);
+}
+
+// The site's sound and theme settings, which the header held.
+.poster-studio-settings {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-1);
+}
+
+.poster-studio-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+// Section headings at body size: set apart by weight and color.
+.poster-studio-legend {
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+  letter-spacing: var(--tracking-body);
+  font-weight: 500;
+  color: var(--ink-heading);
+}
+
+.poster-studio-selection {
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-3) var(--space-2);
+  border-radius: var(--radius-control);
+  background: var(--surface-fill);
+}
+
+.poster-studio-selection-text {
+  color: var(--ink-body);
+}
+
+.poster-studio-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.poster-studio-caption {
+  padding: 0;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.poster-studio-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.poster-studio-error {
+  flex-basis: 100%;
+  color: var(--ink-error);
+}
+
+// The way out of the panel stays in reach: pinned to its foot while the
+// sections scroll behind.
+.poster-studio-actions {
+  position: sticky;
+  bottom: calc(-1 * var(--space-4));
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: auto calc(-1 * var(--space-4)) calc(-1 * var(--space-4));
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border-top: 1px solid var(--line-rule);
+  background: var(--surface-raised);
+}
+
+// As many swatches to a row as fit. A legend here is the row's caption.
+.poster-studio-swatches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, var(--tap-target));
+  gap: var(--space-1);
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+
+  .poster-studio-caption {
+    margin-bottom: var(--space-2);
+  }
+}
+
+.poster-studio-swatch {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--tap-target);
+  height: var(--tap-target);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+// The real control, invisible over the whole target: a radio for a swatch,
+// the native color input for the custom one.
+.poster-studio-swatch-input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.poster-studio-swatch-dot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: $swatch-dot;
+  height: $swatch-dot;
+  // Chalk and cream need an edge on the light canvas, ink on the dark one.
+  border: $swatch-border solid var(--line-border);
+  border-radius: 50%;
+
+  // The picked ring, cross-faded like the switcher's thumb. Its inset is
+  // from inside the dot's border.
+  &::after {
+    content: "";
+    position: absolute;
+    inset: -($swatch-border + $ring-gap + $ring-width);
+    border: $ring-width solid var(--ink-heading);
+    border-radius: 50%;
+    opacity: 0;
+    transition: opacity var(--duration-ui) var(--ease-out);
+  }
+}
+
+.poster-studio-swatch-input:checked + .poster-studio-swatch-dot::after,
+.poster-studio-swatch[data-selected] .poster-studio-swatch-dot::after {
+  opacity: 1;
+}
+
+// The one focus ring, drawn round the dot just outside the picked ring.
+.poster-studio-swatch-input:focus-visible + .poster-studio-swatch-dot {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: calc(#{$ring-gap + $ring-width} + var(--focus-ring-offset));
+}
+
+// A plus on the canvas color marks a custom swatch, legible on whatever
+// color it holds.
+.poster-studio-swatch-badge {
+  display: grid;
+  place-items: center;
+  width: $badge-size;
+  height: $badge-size;
+  border-radius: 50%;
+  background: var(--surface-raised);
+  color: var(--ink-heading);
+  box-shadow: var(--shadow-tactile);
+
+  svg {
+    width: $badge-icon;
+    height: $badge-icon;
+  }
+}
+
+// --- Pickers (brush, blend) -------------------------------------------------
+
+.poster-picker-trigger {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: var(--tap-target);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-control);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-tactile);
+  color: var(--ink-heading);
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+}
+
+.poster-picker-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.poster-picker-chevron {
+  flex-shrink: 0;
+  color: var(--ink-muted);
+
+  @media (prefers-reduced-motion: no-preference) {
+    transition: transform var(--duration-ui) var(--ease-out);
+  }
+
+  .poster-picker-trigger[data-state="open"] & {
+    transform: rotate(180deg);
+  }
+}
+
+.poster-picker-menu {
+  z-index: $menu-layer;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: var(--radix-dropdown-menu-trigger-width);
+  max-height: var(--radix-dropdown-menu-content-available-height);
+  overflow-y: auto;
+  padding: var(--space-1);
+  border: 1px solid var(--line-subtle);
+  border-radius: $panel-radius;
+  background: var(--surface-fill);
+  box-shadow: var(--shadow-tactile);
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin);
+
+  &[data-state="open"] {
+    animation: poster-picker-in var(--duration-ui) var(--ease-out);
+  }
+
+  // A menu on its way out lets clicks through to what it covers: the
+  // brush menu can open over the poster, and the next stroke starts at once.
+  &[data-state="closed"] {
+    animation: poster-picker-out var(--duration-press) var(--ease-out);
+    pointer-events: none;
+  }
+}
+
+// Radix seats the menu in a positioning wrapper of its own, which would
+// still catch the click; it lets go with the menu.
+[data-radix-popper-content-wrapper]:has(
+    > .poster-picker-menu[data-state="closed"]
+  ) {
+  pointer-events: none;
+}
+
+// Under reduced motion the menu only fades.
+@keyframes poster-picker-in {
+  from {
+    opacity: 0;
+    transform: scale($menu-enter-scale);
+  }
+}
+
+@keyframes poster-picker-out {
+  to {
+    opacity: 0;
+    transform: scale($menu-enter-scale);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @keyframes poster-picker-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes poster-picker-out {
+    to {
+      opacity: 0;
+    }
+  }
+}
+
+.poster-picker-item {
+  display: grid;
+  grid-template-columns: $check-size 1fr;
+  align-items: center;
+  column-gap: var(--space-2);
+  row-gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+  color: var(--ink-muted);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+
+  &[data-state="checked"] {
+    color: var(--ink-heading);
+  }
+
+  &[data-highlighted] {
+    background: var(--surface-fill-strong);
+    color: var(--ink-heading);
+  }
+
+  // The menu clips its overflow: the ring goes inside the item.
+  &:focus-visible {
+    outline-offset: calc(var(--focus-ring-width) * -1);
+  }
+}
+
+// The check comes and goes; the text keeps its column either way.
+.poster-picker-check {
+  display: flex;
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.poster-picker-item-label,
+.poster-picker-item .poster-brush-stroke {
+  grid-column: 2;
+}
+
+.poster-picker-heading {
+  display: block;
+  padding: var(--space-3) var(--space-3) 0;
+  color: var(--ink-faint);
+}
+
+// A brush's sample stroke: the mask, filled with the text color.
+.poster-brush-stroke {
+  display: block;
+  flex-shrink: 0;
+  width: $trigger-preview-width;
+  aspect-ratio: $preview-aspect;
+
+  &[data-ready] {
+    background: currentColor;
+    mask-size: 100% 100%;
+    mask-repeat: no-repeat;
+  }
+
+  .poster-picker-item & {
+    width: $menu-preview-width;
+  }
+}
