@@ -209,6 +209,8 @@ export interface State {
 
 export type Action =
   | { type: "add"; item: Item }
+  /** Several items laid on top, as one step: a paste. */
+  | { type: "insert"; items: Item[] }
   /** Changes to one item or several, as one step: a group moves as one. */
   | { type: "edit"; changes: { id: number; change: ItemChange }[] }
   /** The next change starts an undo step of its own: a drag began or ended. */
@@ -248,6 +250,13 @@ export function reducer(state: State, action: Action): State {
       return change(
         state,
         { ...poster, items: [...poster.items, action.item] },
+        null,
+      );
+    case "insert":
+      if (!action.items.length) return state;
+      return change(
+        state,
+        { ...poster, items: [...poster.items, ...action.items] },
         null,
       );
     case "edit": {

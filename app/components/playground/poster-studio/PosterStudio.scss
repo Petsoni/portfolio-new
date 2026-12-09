@@ -1,14 +1,13 @@
 // ---------------------------------------------------------------------------
 // Poster Studio — a full-window workspace. Three floating panels on the
-// sunken surface: layouts on the left, the tool bar and the poster in the
-// middle, the inspector on the right. Narrower than $stack-below, they
-// stack in that order and the studio scrolls.
+// sunken surface: layouts on the left, the poster in the middle, and the
+// inspector on the right, the tools in it. Narrower than $stack-below,
+// they stack in that order and the studio scrolls.
 // ---------------------------------------------------------------------------
 
 $library-width: 248px;
 // Wide enough for the six shapes on one row of the switcher.
 $inspector-width: 312px;
-$tools-width: 264px;
 // Below this width the three columns stack.
 $stack-below: 1024px;
 // Stacked, the poster is never taller than this much of the screen.
@@ -223,32 +222,13 @@ body:has(.poster-studio) {
   }
 }
 
-// --- Workspace: the tool bar and the poster ---------------------------------
+// --- Workspace: the poster --------------------------------------------------
 
 .poster-studio-workspace {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  justify-items: center;
-  gap: var(--space-3);
+  grid-template-rows: minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
-}
-
-.poster-studio-toolbar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  max-width: 100%;
-  padding: var(--space-1);
-  border: 1px solid var(--line-subtle);
-  border-radius: $panel-radius;
-  background: var(--surface-raised);
-  box-shadow: var(--shadow-tactile);
-}
-
-.poster-studio-tools {
-  width: $tools-width;
-  max-width: 100%;
 }
 
 // The poster is as large as the stage allows, in its format's shape.
@@ -484,14 +464,22 @@ body:has(.poster-studio) {
   gap: var(--space-8);
 }
 
-// The site's sound and theme settings, which the header held. Their
-// glyphs, not their boxes, meet the panel's top and right edges.
+// Undo on the left; on the right the site's sound and theme settings,
+// which the header held. Their glyphs, not their boxes, meet the panel's
+// top and side edges.
 .poster-studio-settings {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
   gap: var(--space-1);
   margin-block-start: calc((#{$icon-size} - var(--icon-button-size)) / 2);
-  margin-inline-end: calc((#{$icon-size} - var(--icon-button-size)) / 2);
+  margin-inline: calc((#{$icon-size} - var(--icon-button-size)) / 2);
+}
+
+// Undo's tap target reaches past its circle; in the row it takes the
+// circle's room, as the settings do, and pushes them to the far end.
+.poster-studio-undo {
+  margin-block: calc((var(--icon-button-size) - var(--tap-target)) / 2);
+  margin-inline: calc((var(--icon-button-size) - var(--tap-target)) / 2) auto;
 }
 
 .poster-studio-section {
