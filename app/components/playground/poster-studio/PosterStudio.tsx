@@ -944,13 +944,11 @@ function PosterStudio() {
 
   const turn = (degrees: number) => {
     if (selected?.type !== "shape") return;
+    const angle = wrapAngle(selected.angle + degrees * DEGREE);
     dispatch({ type: "settle" });
-    dispatch({
-      type: "edit",
-      id: selected.id,
-      change: { angle: selected.angle + degrees * DEGREE },
-    });
+    dispatch({ type: "edit", id: selected.id, change: { angle } });
     dispatch({ type: "settle" });
+    setAnnouncement(`Turned to ${degreesOf(angle)}°`);
   };
 
   // A button whose action leaves it disabled, or gone, hands focus to the
@@ -1299,42 +1297,52 @@ function PosterStudio() {
           <ThemeToggle />
         </div>
 
-        {tool === "select" && (
+        {selected && (
           <section className="poster-studio-section poster-studio-selection" aria-label="Selection">
             <p className="poster-studio-selection-text">
-              {selected
-                ? `${nameOf(selected)}, ${selectedIndex + 1} of ${poster.items.length}`
-                : empty
-                  ? "Draw or add a shape first, then select it here to edit it."
-                  : "Select a stroke or a shape on the poster to edit it."}
+              {`${nameOf(selected)}, ${selectedIndex + 1} of ${poster.items.length}`}
             </p>
-            {selected && (
-              <div className="poster-studio-row">
-                <IconButton
-                  variant="ghost"
-                  icon={ArrowUp}
-                  aria-label="Bring forward"
-                  disabled={selectedIndex === poster.items.length - 1}
-                  onClick={() => reorder(1)}
-                />
-                <IconButton
-                  variant="ghost"
-                  icon={ArrowDown}
-                  aria-label="Send backward"
-                  disabled={selectedIndex === 0}
-                  onClick={() => reorder(-1)}
-                />
-                <IconButton
-                  variant="ghost"
-                  icon={Trash2}
-                  aria-label={`Delete ${nameOf(selected).toLowerCase()}`}
-                  onClick={(event) => {
-                    handOffFocus(event.currentTarget);
-                    deleteSelected();
-                  }}
-                />
-              </div>
-            )}
+            <div className="poster-studio-row">
+              <IconButton
+                variant="ghost"
+                icon={ArrowUp}
+                aria-label="Bring forward"
+                disabled={selectedIndex === poster.items.length - 1}
+                onClick={() => reorder(1)}
+              />
+              <IconButton
+                variant="ghost"
+                icon={ArrowDown}
+                aria-label="Send backward"
+                disabled={selectedIndex === 0}
+                onClick={() => reorder(-1)}
+              />
+              {selected.type === "shape" && (
+                <>
+                  <IconButton
+                    variant="ghost"
+                    icon={RotateCcw}
+                    aria-label={`Turn left ${TURN_STEP}°`}
+                    onClick={() => turn(-TURN_STEP)}
+                  />
+                  <IconButton
+                    variant="ghost"
+                    icon={RotateCw}
+                    aria-label={`Turn right ${TURN_STEP}°`}
+                    onClick={() => turn(TURN_STEP)}
+                  />
+                </>
+              )}
+              <IconButton
+                variant="ghost"
+                icon={Trash2}
+                aria-label={`Delete ${nameOf(selected).toLowerCase()}`}
+                onClick={(event) => {
+                  handOffFocus(event.currentTarget);
+                  deleteSelected();
+                }}
+              />
+            </div>
           </section>
         )}
 
@@ -1367,28 +1375,6 @@ function PosterStudio() {
               value={shownShape}
               onChange={changeShape}
             />
-            {selected?.type === "shape" ? (
-              <>
-                <div className="poster-studio-row">
-                  <Button variant="ghost" icon={RotateCcw} onClick={() => turn(-TURN_STEP)}>
-                    Turn left
-                  </Button>
-                  <Button variant="ghost" icon={RotateCw} onClick={() => turn(TURN_STEP)}>
-                    Turn right
-                  </Button>
-                </div>
-                <p className="poster-studio-note">
-                  On the poster, drag a corner to resize, an edge to move just
-                  that side, or just outside a corner to turn it freely. Shift
-                  keeps the proportions, or snaps the turn to {TURN_STEP}°.
-                </p>
-              </>
-            ) : (
-              <p className="poster-studio-note">
-                Drag on the poster to draw the shape, or click to drop one.
-                Hold Shift to keep it even.
-              </p>
-            )}
           </Section>
         )}
 
