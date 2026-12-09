@@ -104,9 +104,11 @@ const SPEED_PRESSURE_START = 0.7;
 const SPEED_PRESSURE_EASE = 0.15;
 
 // A click picks an item this close (CSS pixels), and grabs a handle this
-// close to its centre.
+// close to its centre. Outside the shape, further from a corner than its
+// handle but within ROTATE_REACH_PX, a drag turns the shape instead.
 const PICK_SLACK_PX = 6;
 const HANDLE_REACH_PX = 12;
+const ROTATE_REACH_PX = 32;
 // A shape handle's side, in CSS pixels.
 const HANDLE_SIZE_PX = 8;
 // A drag shorter than this (CSS pixels) is a click: the shape lands at its
@@ -115,9 +117,58 @@ const CLICK_DRAG_PX = 6;
 const DEFAULT_SHAPE_SIZE = 0.3;
 // No shape gets narrower than this, in poster widths.
 const MIN_SHAPE_SIZE = 0.01;
-// The turn buttons turn a shape by this many degrees.
+// The turn buttons turn a shape by this many degrees, and a turn by drag
+// snaps to steps of it with Shift.
 const TURN_STEP = 15;
 const DEGREE = Math.PI / 180;
+
+/** −1, 0 or 1: a side of a shape on one axis, or neither. */
+type Side = -1 | 0 | 1;
+
+/**
+ * Where a selected shape is held, in its own space: a side on each axis.
+ * A corner (both sides set) moves two sides at once, an edge (one set)
+ * only its own; the sides opposite stay put.
+ */
+interface Grip {
+  kind: "resize" | "rotate";
+  x: Side;
+  y: Side;
+}
+
+// The handles drawn on a selected shape: its corners and its edges.
+const GRIPS: [Side, Side][] = [
+  [-1, -1],
+  [0, -1],
+  [1, -1],
+  [1, 0],
+  [1, 1],
+  [0, 1],
+  [-1, 1],
+  [-1, 0],
+];
+
+// The resize cursors round a half turn, by the direction a grip faces: one
+// facing straight across (0°) resizes east–west, and so on round.
+const RESIZE_CURSORS = ["ew-resize", "nwse-resize", "ns-resize", "nesw-resize"];
+
+/** The resize cursor for a grip on a shape turned `angle`. */
+function resizeCursor(grip: Grip, angle: number) {
+  const facing = Math.atan2(grip.y, grip.x) + angle;
+  const eighth = Math.round(facing / (Math.PI / 4));
+  return RESIZE_CURSORS[((eighth % 4) + 4) % 4];
+}
+
+// The turn arrow is drawn for the top-left corner, bulging up and left;
+// each other corner turns it on by the difference in their directions.
+const TOP_LEFT = Math.atan2(-1, -1);
+
+/** An angle in (−π, π]: what the readout shows, and the history keeps. */
+const wrapAngle = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle));
+
+/** Whole degrees from 0 to 359, for the readout and announcements. */
+const degreesOf = (angle: number) =>
+  ((Math.round(angle / DEGREE) % 360) + 360) % 360;
 
 // The keyboard pen, and a nudge to a selected item, move this far per
 // arrow press, in poster widths; with Shift, the larger step.
@@ -250,9 +301,16 @@ type Gesture =
       kind: "resize";
       source: number;
       shape: ShapeItem;
-      /** The opposite corner, in the shape's own space: it stays put. */
-      anchor: [number, number];
+      grip: Grip;
+    }
+  | {
+      kind: "rotate";
+      source: number;
+      shape: ShapeItem;
+      /** The pointer's angle round the shape's centre at the press. */
+      from: number;
     };
+
 
 /**
  * Poster Studio: a full-window poster maker drawn in WebGL. Brushes that
@@ -281,7 +339,8 @@ function PosterStudio() {
   const [supported, setSupported] = useState(true);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [hoveredId, setHoveredId] = useState<number | null>(null);
-  const [overHandle, setOverHandle] = useState<number | null>(null);
+  const [overGrip, setOverGrip] = useState<Grip | null>(null);
+  const [turning, setTurning] = useState(false);
   const [preview, setPreview] = useState<InkStyle["mode"] | null>(null);
   const [frameWidth, setFrameWidth] = useState(0);
   const [keyPen, setKeyPen] = useState({ x: 0.5, y: 0, down: false });
@@ -293,6 +352,8 @@ function PosterStudio() {
   const frameRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const cursorRef = useRef<HTMLSpanElement>(null);
+  const turnCursorRef = useRef<HTMLSpanElement>(null);
+  const angleRef = useRef<HTMLSpanElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const renderer = useRef<PosterRenderer | null>(null);
   const gesture = useRef<Gesture | null>(null);
@@ -502,14 +563,31 @@ function PosterStudio() {
     return true;
   };
 
-  /** Which handle of the selected shape, if any, is under a point. */
-  const handleAt = (x: number, y: number) => {
+  /**
+   * Where a point holds the selected shape, if anywhere: on a corner or an
+   * edge, a drag resizes those sides; just outside a corner, it turns the
+   * shape. A grip reaches a quarter of the shape in at most, so even a
+   * thin shape keeps a middle to move it by.
+   */
+  const gripAt = (x: number, y: number): Grip | null => {
     if (selected?.type !== "shape") return null;
+    const [lx, ly] = toShapeSpace(selected, x, y);
+    const half = [selected.w / 2, selected.h / 2];
     const reach = px(HANDLE_REACH_PX);
-    const index = cornersOf(selected).findIndex(
-      ([cx, cy]) => Math.hypot(cx - x, cy - y) <= reach,
-    );
-    return index < 0 ? null : index;
+    // How far outside each pair of edges the point is (negative inside),
+    // and whether that is within a grip's reach.
+    const out = [Math.abs(lx) - half[0], Math.abs(ly) - half[1]];
+    const near = out.map((d, axis) => d <= reach && d >= -Math.min(reach, half[axis] / 2));
+    const side = (value: number): Side => (value < 0 ? -1 : 1);
+    const [sx, sy] = [side(lx), side(ly)];
+    if (near[0] && near[1]) return { kind: "resize", x: sx, y: sy };
+    if (near[1] && out[0] <= 0) return { kind: "resize", x: 0, y: sy };
+    if (near[0] && out[1] <= 0) return { kind: "resize", x: sx, y: 0 };
+    const turnReach = px(ROTATE_REACH_PX);
+    const outside = out[0] > 0 || out[1] > 0;
+    const byCorner = out.every((d) => d <= turnReach && d > -turnReach);
+    if (outside && byCorner) return { kind: "rotate", x: sx, y: sy };
+    return null;
   };
 
   const select = (target: Item | undefined) => {
@@ -541,22 +619,23 @@ function PosterStudio() {
       return;
     }
 
-    // Select: a handle resizes the selected shape; an item moves.
-    const handle = handleAt(point.x, point.y);
-    if (handle !== null && selected?.type === "shape") {
-      const [cx, cy] = [
-        [1, 1],
-        [-1, 1],
-        [-1, -1],
-        [1, -1],
-      ][handle];
+    // Select: a corner or an edge of the selected shape resizes it, just
+    // outside a corner turns it; an item moves.
+    const grip = gripAt(point.x, point.y);
+    if (grip && selected?.type === "shape") {
       dispatch({ type: "settle" });
-      gesture.current = {
-        kind: "resize",
-        source: event.pointerId,
-        shape: selected,
-        anchor: [(cx * selected.w) / 2, (cy * selected.h) / 2],
-      };
+      setOverGrip(grip);
+      if (grip.kind === "rotate") {
+        gesture.current = {
+          kind: "rotate",
+          source: event.pointerId,
+          shape: selected,
+          from: Math.atan2(point.y - selected.y, point.x - selected.x),
+        };
+        setTurning(true);
+      } else {
+        gesture.current = { kind: "resize", source: event.pointerId, shape: selected, grip };
+      }
       capture();
       return;
     }
@@ -574,24 +653,29 @@ function PosterStudio() {
     capture();
   };
 
+  /** The marks that follow the pointer: the brush, the turn arrow, the angle. */
   const moveCursor = (event: React.PointerEvent<HTMLDivElement>) => {
-    const cursor = cursorRef.current;
     const canvas = canvasRef.current;
-    if (!cursor || !canvas) return;
+    if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
-    cursor.style.transform = `translate(${event.clientX - rect.left}px, ${event.clientY - rect.top}px)`;
+    const position = `${event.clientX - rect.left}px ${event.clientY - rect.top}px`;
+    for (const mark of [cursorRef.current, turnCursorRef.current, angleRef.current]) {
+      if (mark) mark.style.translate = position;
+    }
   };
 
   const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.pointerType !== "touch") moveCursor(event);
+    moveCursor(event);
     const active = gesture.current;
     if (!active || active.source !== event.pointerId) {
-      // Hovering in Select: which item, or handle, is under the pointer.
+      // Hovering in Select: which item, or grip, is under the pointer.
       if (tool !== "select" || event.pointerType === "touch") return;
       const { x, y } = toPoster(event);
-      const handle = handleAt(x, y);
-      const hit = handle === null ? itemAt(poster.items, x, y, px(PICK_SLACK_PX)) : undefined;
-      if (handle !== overHandle) setOverHandle(handle);
+      const grip = gripAt(x, y);
+      const hit = grip ? undefined : itemAt(poster.items, x, y, px(PICK_SLACK_PX));
+      if (grip?.kind !== overGrip?.kind || grip?.x !== overGrip?.x || grip?.y !== overGrip?.y) {
+        setOverGrip(grip);
+      }
       if ((hit?.id ?? null) !== hoveredId) setHoveredId(hit?.id ?? null);
       return;
     }
@@ -650,23 +734,46 @@ function PosterStudio() {
       return;
     }
 
-    // Resize: the box runs from the fixed opposite corner to the pointer,
-    // measured in the shape's own (turned) space.
-    const { shape, anchor } = active;
-    const [lx, ly] = toShapeSpace(shape, point.x, point.y);
-    let w = Math.max(MIN_SHAPE_SIZE, Math.abs(lx - anchor[0]));
-    let h = Math.max(MIN_SHAPE_SIZE, Math.abs(ly - anchor[1]));
-    if (event.shiftKey) {
-      const scale = Math.max(w / shape.w, h / shape.h);
-      w = shape.w * scale;
-      h = shape.h * scale;
+    if (active.kind === "rotate") {
+      // The shape turns as far as the pointer has gone round its centre;
+      // with Shift, to the nearest step.
+      const { shape, from } = active;
+      const swept = Math.atan2(point.y - shape.y, point.x - shape.x) - from;
+      const step = TURN_STEP * DEGREE;
+      const angle = event.shiftKey
+        ? Math.round((shape.angle + swept) / step) * step
+        : shape.angle + swept;
+      dispatch({ type: "edit", id: shape.id, change: { angle: wrapAngle(angle) } });
+      return;
     }
-    const centre = fromShapeSpace(
-      shape,
-      anchor[0] + (Math.sign(lx - anchor[0]) || 1) * (w / 2),
-      anchor[1] + (Math.sign(ly - anchor[1]) || 1) * (h / 2),
-    );
-    dispatch({ type: "edit", id: shape.id, change: { w, h, x: centre[0], y: centre[1] } });
+
+    // Resize: each held side follows the pointer while the side opposite
+    // stays put; a side not held keeps its place. Measured in the shape's
+    // own (turned) space. With Shift, a corner keeps the proportions.
+    const { shape, grip } = active;
+    const local = toShapeSpace(shape, point.x, point.y);
+    const size = [shape.w, shape.h];
+    const centre = [0, 0];
+    const held = [grip.x, grip.y];
+    const span = (axis: number) => {
+      const anchor = (-held[axis] * size[axis]) / 2;
+      return Math.max(MIN_SHAPE_SIZE, Math.abs(local[axis] - anchor));
+    };
+    if (event.shiftKey && grip.x && grip.y) {
+      const scale = Math.max(span(0) / shape.w, span(1) / shape.h);
+      size[0] = shape.w * scale;
+      size[1] = shape.h * scale;
+    } else {
+      for (const axis of [0, 1]) if (held[axis]) size[axis] = span(axis);
+    }
+    for (const axis of [0, 1]) {
+      if (!held[axis]) continue;
+      const anchor = (-held[axis] * (axis ? shape.h : shape.w)) / 2;
+      const away = Math.sign(local[axis] - anchor) || held[axis];
+      centre[axis] = anchor + (away * size[axis]) / 2;
+    }
+    const [x, y] = fromShapeSpace(shape, centre[0], centre[1]);
+    dispatch({ type: "edit", id: shape.id, change: { w: size[0], h: size[1], x, y } });
   };
 
   const endGesture = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -711,6 +818,13 @@ function PosterStudio() {
       setAnnouncement(`${shapeLabel(shape.shape)} added and selected`);
       requestDraw();
       return;
+    }
+    if (active.kind === "rotate") {
+      setTurning(false);
+      const turned = poster.items.find((entry) => entry.id === active.shape.id);
+      if (turned?.type === "shape") {
+        setAnnouncement(`Turned to ${degreesOf(turned.angle)}°`);
+      }
     }
     dispatch({ type: "settle" });
   };
@@ -810,7 +924,7 @@ function PosterStudio() {
   const changeTool = (next: Tool) => {
     setTool(next);
     setHoveredId(null);
-    setOverHandle(null);
+    setOverGrip(null);
     if (next !== "select") setSelectedId(null);
   };
 
@@ -940,6 +1054,10 @@ function PosterStudio() {
 
   const cursorSize = frameWidth * strokeWidth(brushById(pen.brush), pen.size);
   const handleSize = px(HANDLE_SIZE_PX);
+  const glyphTurn =
+    overGrip?.kind === "rotate" && selected?.type === "shape"
+      ? Math.atan2(overGrip.y, overGrip.x) - TOP_LEFT + selected.angle
+      : 0;
   const source = sourceUrl(SOURCE_PATH);
 
   return (
@@ -1051,9 +1169,25 @@ function PosterStudio() {
             aria-describedby={hintId}
             tabIndex={0}
             data-tool={tool}
-            data-over={overHandle !== null ? "handle" : hovered || (selected && hoveredId === selected.id) ? "item" : undefined}
+            data-over={
+              overGrip?.kind === "rotate"
+                ? "rotate"
+                : overGrip
+                  ? "handle"
+                  : hovered || (selected && hoveredId === selected.id)
+                    ? "item"
+                    : undefined
+            }
             data-dropping={dropping || undefined}
-            style={{ "--i": 3 } as React.CSSProperties}
+            style={
+              {
+                "--i": 3,
+                "--resize-cursor":
+                  overGrip?.kind === "resize" && selected?.type === "shape"
+                    ? resizeCursor(overGrip, selected.angle)
+                    : undefined,
+              } as React.CSSProperties
+            }
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={endGesture}
@@ -1079,16 +1213,23 @@ function PosterStudio() {
               )}
               {selected && <path className="poster-studio-outline" d={outlineOf(selected)} />}
               {selected?.type === "shape" &&
-                cornersOf(selected).map(([x, y], index) => (
-                  <rect
-                    key={index}
-                    className="poster-studio-handle"
-                    x={x - handleSize / 2}
-                    y={y - handleSize / 2}
-                    width={handleSize}
-                    height={handleSize}
-                  />
-                ))}
+                GRIPS.map(([gx, gy]) => {
+                  const [x, y] = fromShapeSpace(
+                    selected,
+                    (gx * selected.w) / 2,
+                    (gy * selected.h) / 2,
+                  );
+                  return (
+                    <rect
+                      key={`${gx}${gy}`}
+                      className="poster-studio-handle"
+                      x={x - handleSize / 2}
+                      y={y - handleSize / 2}
+                      width={handleSize}
+                      height={handleSize}
+                    />
+                  );
+                })}
             </svg>
             <span
               ref={cursorRef}
@@ -1096,6 +1237,36 @@ function PosterStudio() {
               aria-hidden="true"
               style={{ "--cursor-size": `${cursorSize}px` } as React.CSSProperties}
             />
+            {/* Just outside a corner, an arrow curving round it stands in for
+                the pointer; while the shape turns, its angle shows beside. */}
+            <span
+              ref={turnCursorRef}
+              className="poster-studio-turn-cursor"
+              aria-hidden="true"
+              style={{ "--glyph-turn": `${glyphTurn}rad` } as React.CSSProperties}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                focusable="false"
+              >
+                <path d="M6 18A12 12 0 0 1 18 6" />
+                <path d="m3 15 3 3 3-3" />
+                <path d="m15 3 3 3-3 3" />
+              </svg>
+            </span>
+            <span
+              ref={angleRef}
+              className="poster-studio-angle"
+              aria-hidden="true"
+              hidden={!turning || selected?.type !== "shape"}
+            >
+              {selected?.type === "shape" ? degreesOf(selected.angle) : 0}°
+            </span>
             <span
               className="poster-studio-key-pen"
               aria-hidden="true"
@@ -1197,14 +1368,21 @@ function PosterStudio() {
               onChange={changeShape}
             />
             {selected?.type === "shape" ? (
-              <div className="poster-studio-row">
-                <Button variant="ghost" icon={RotateCcw} onClick={() => turn(-TURN_STEP)}>
-                  Turn left
-                </Button>
-                <Button variant="ghost" icon={RotateCw} onClick={() => turn(TURN_STEP)}>
-                  Turn right
-                </Button>
-              </div>
+              <>
+                <div className="poster-studio-row">
+                  <Button variant="ghost" icon={RotateCcw} onClick={() => turn(-TURN_STEP)}>
+                    Turn left
+                  </Button>
+                  <Button variant="ghost" icon={RotateCw} onClick={() => turn(TURN_STEP)}>
+                    Turn right
+                  </Button>
+                </div>
+                <p className="poster-studio-note">
+                  On the poster, drag a corner to resize, an edge to move just
+                  that side, or just outside a corner to turn it freely. Shift
+                  keeps the proportions, or snaps the turn to {TURN_STEP}°.
+                </p>
+              </>
             ) : (
               <p className="poster-studio-note">
                 Drag on the poster to draw the shape, or click to drop one.
@@ -1352,7 +1530,9 @@ function PosterStudio() {
         the pen, Shift moves it further, and Space or Enter puts it down and
         lifts it. With Shape, drag to draw a shape or click to drop one. With
         Select, click a stroke or a shape to edit it, drag it to move it,
-        and drag a corner of a shape to resize it; the square brackets step
+        drag a corner of a shape to resize it, an edge to move just that
+        side, or just outside a corner to turn it, with Shift to snap the
+        turn to 15 degrees; the square brackets step
         through them, the arrow keys nudge the selection, Delete removes it
         and Escape lets it go. Command or Control Z undoes. Drop an image on
         the poster to draw over it.

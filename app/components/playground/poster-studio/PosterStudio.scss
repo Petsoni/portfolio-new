@@ -20,6 +20,10 @@ $panel-radius: calc(var(--radius-control) + var(--space-1));
 
 // The brush outline never shrinks past this, so a fine brush still shows.
 $cursor-min: 6px;
+// The turn arrow's size, and the angle readout's place below and right of
+// the pointer.
+$turn-cursor-size: 24px;
+$angle-offset: 20px;
 // An outline drawn round an item.
 $outline-width: 1.5px;
 $outline-dash: 4px 3px;
@@ -273,8 +277,15 @@ body:has(.poster-studio) {
     cursor: move;
   }
 
+  // A grip's resize cursor faces the way the grip does, the shape's turn
+  // included (see resizeCursor).
   &[data-over="handle"] {
-    cursor: nwse-resize;
+    cursor: var(--resize-cursor, nwse-resize);
+  }
+
+  // Just outside a corner the turn arrow stands in for the pointer.
+  &[data-over="rotate"] {
+    cursor: none;
   }
 
   // An image dragged over the poster: the drop zone shows.
@@ -342,6 +353,49 @@ body:has(.poster-studio) {
       opacity: 1;
     }
   }
+}
+
+// The turn arrow: curved round the corner it turns from, white in
+// difference like the other marks. Script moves it (translate); its turn
+// follows the corner and the shape's angle (rotate).
+.poster-studio-turn-cursor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: $turn-cursor-size;
+  height: $turn-cursor-size;
+  margin: calc(#{$turn-cursor-size} / -2);
+  color: var(--poster-cursor);
+  mix-blend-mode: difference;
+  pointer-events: none;
+  rotate: var(--glyph-turn);
+  opacity: 0;
+
+  .poster-studio-frame[data-over="rotate"] & {
+    opacity: 1;
+  }
+
+  svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+}
+
+// The angle while a shape turns, in a small tag beside the pointer.
+.poster-studio-angle {
+  position: absolute;
+  top: $angle-offset;
+  left: $angle-offset;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-control);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-tactile);
+  color: var(--ink-heading);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 // The keyboard pen: the same outline where the arrow keys have it, shown
