@@ -1662,6 +1662,7 @@ function PosterStudio() {
                 value={shownPen.size}
                 onChange={(size) => changePen({ size: Math.round(size) })}
                 celebrate={false}
+                readout="end"
               />
             </div>
           </Section>
