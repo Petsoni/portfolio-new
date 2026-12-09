@@ -229,15 +229,54 @@ export function remix(poster: Poster, palette: Palette) {
   };
 }
 
-// A random layout has this many shapes, give or take.
-const RANDOM_SHAPES_MIN = 3;
-const RANDOM_SHAPES_SPREAD = 4;
-// Its shapes keep their centres this far in from the edges.
-const RANDOM_INSET = 0.15;
-// Turned shapes turn in steps of this many degrees.
-const RANDOM_TURN_STEP = 15;
+// A random layout follows one plan, so it reads as designed rather than
+// thrown: a grid; one large hero shape, a partner overlapping it (so the
+// blend shows where they meet) and a few supporting shapes in cells of
+// their own, spread over both halves; two or three inks, one blend mode,
+// two shape kinds and one tilt for everything.
+//
+// The grid: this many columns, rows to match the poster's height, kept
+// this far in from the edges (poster widths).
+const GRID_COLUMNS = 3;
+const GRID_MARGIN = 0.1;
+// The hero is this wide, plus up to the spread (poster widths).
+const HERO_SIZE = 0.45;
+const HERO_SPREAD = 0.25;
+// The partner is this share of the hero's size, plus up to the spread, its
+// centre this share of the hero's size off the hero's, towards a corner.
+const PARTNER_SIZE = 0.45;
+const PARTNER_SPREAD = 0.2;
+const PARTNER_OFFSET = 0.4;
+// Between one and three supporting shapes, each filling this share of its
+// cell, plus up to the spread; a little less when tilted, so turned
+// neighbours never touch.
+const SUPPORT_MIN = 1;
+const SUPPORT_SPREAD = 3;
+const SUPPORT_FILL = 0.6;
+const SUPPORT_FILL_SPREAD = 0.3;
+const TILTED_FILL = 0.8;
+// The tilts a layout may take, in degrees; upright is the likeliest.
+const TILTS = [0, 0, 0, 15, -15, 45];
+// A rectangle is square, or a bar this much shorter than it is wide.
+const BAR = 0.3;
+// Supporting shapes come in this many inks at most, besides the hero's.
+const SUPPORT_INKS = 2;
 
-/** A few shapes thrown on a fresh paper, in colors and modes that suit it. */
+/** How tall a shape is for its width: its natural proportion. */
+function heightFor(shape: ShapeKind, width: number, bar: boolean) {
+  switch (shape) {
+    case "half":
+      return width / 2;
+    case "triangle":
+      return (width * Math.sqrt(3)) / 2;
+    case "square":
+      return bar ? width * BAR : width;
+    default:
+      return width;
+  }
+}
+
+/** A designed-looking layout, made up at random. */
 export function randomLayout(
   palette: Palette,
   current: Poster,
@@ -249,34 +288,104 @@ export function randomLayout(
     current.paper,
     Boolean(current.image),
   );
-  const count = RANDOM_SHAPES_MIN + Math.floor(next() * RANDOM_SHAPES_SPREAD);
-  const within = () => RANDOM_INSET + next() * (1 - 2 * RANDOM_INSET);
-  const items = Array.from({ length: count }, (): ShapeItem => {
-    const shape = pick(SHAPES).value;
-    const w = 0.2 + next() * 0.6;
-    // Round shapes mostly stay round; boxes and arches take any height.
-    const h =
-      shape === "square"
-        ? 0.05 + next() * 0.8
-        : shape === "half" || shape === "triangle"
-          ? w * (0.5 + next() * 0.5)
-          : next() < 0.7
-            ? w
-            : w * (0.5 + next());
-    const turned = next() < 0.4;
-    return {
-      type: "shape",
-      id: nextId(),
-      shape,
-      x: within(),
-      y: (within() - 0.5) * ratio,
-      w,
-      h,
-      angle: turned ? Math.round(next() * 12) * RANDOM_TURN_STEP * DEGREE : 0,
-      color: pick(inks),
-      opacity: 1,
-      mode: pick(modes),
-    };
+  const shuffle = <T,>(items: readonly T[]) => {
+    const order = [...items];
+    for (let index = order.length - 1; index > 0; index--) {
+      const swap = Math.floor(next() * (index + 1));
+      [order[index], order[swap]] = [order[swap], order[index]];
+    }
+    return order;
+  };
+
+  // The plan: what every shape in this layout shares.
+  const [heroInk, ...rest] = shuffle(inks);
+  const supportInks = rest.length ? rest.slice(0, SUPPORT_INKS) : [heroInk];
+  const kinds = shuffle(SHAPES.map((entry) => entry.value)).slice(0, 2);
+  const mode = pick(modes);
+  const tilt = pick(TILTS) * DEGREE;
+  const bar = next() < 0.5;
+
+  // The grid's cells, and where their centres fall.
+  const rows = Math.max(2, Math.round(GRID_COLUMNS * ratio));
+  const cellW = (1 - 2 * GRID_MARGIN) / GRID_COLUMNS;
+  const cellH = (ratio - 2 * GRID_MARGIN) / rows;
+  const cellCentre = (column: number, row: number): [number, number] => [
+    GRID_MARGIN + (column + 0.5) * cellW,
+    -ratio / 2 + GRID_MARGIN + (row + 0.5) * cellH,
+  ];
+
+  const shape = (
+    kind: ShapeKind,
+    [x, y]: [number, number],
+    w: number,
+    color: string,
+    blend: BlendMode,
+  ): ShapeItem => ({
+    type: "shape",
+    id: nextId(),
+    shape: kind,
+    x,
+    y,
+    w,
+    h: heightFor(kind, w, bar),
+    angle: tilt,
+    color,
+    opacity: 1,
+    mode: blend,
   });
-  return { paper, items };
+
+  // The hero sits on a grid line near the middle, in the plain mode; the
+  // supporting shapes blend over it, so the mode shows where they meet.
+  const heroColumn = 1 + Math.floor(next() * (GRID_COLUMNS - 1));
+  const heroRow = 1 + Math.floor(next() * (rows - 1));
+  const hero = shape(
+    kinds[0],
+    [GRID_MARGIN + heroColumn * cellW, -ratio / 2 + GRID_MARGIN + heroRow * cellH],
+    HERO_SIZE + next() * HERO_SPREAD,
+    heroInk,
+    "normal",
+  );
+
+  // The partner overlaps a corner of the hero, kept on the poster.
+  const towards = () => (next() < 0.5 ? -1 : 1);
+  const inside = (value: number, edge: number) =>
+    Math.min(edge - GRID_MARGIN, Math.max(GRID_MARGIN - edge, value));
+  const partner = shape(
+    pick(kinds),
+    [
+      0.5 + inside(hero.x + towards() * hero.w * PARTNER_OFFSET - 0.5, 0.5),
+      inside(hero.y + towards() * hero.h * PARTNER_OFFSET, ratio / 2),
+    ],
+    hero.w * (PARTNER_SIZE + next() * PARTNER_SPREAD),
+    supportInks[0],
+    mode,
+  );
+
+  // The rest take cells of their own, alternating between the poster's
+  // halves, starting with the half the hero isn't in, so it balances.
+  const cells = Array.from({ length: GRID_COLUMNS * rows }, (_, index) => [
+    index % GRID_COLUMNS,
+    Math.floor(index / GRID_COLUMNS),
+  ]);
+  const upper = shuffle(cells.filter(([, row]) => row < rows / 2));
+  const lower = shuffle(cells.filter(([, row]) => row >= rows / 2));
+  const [first, second] = hero.y < 0 ? [lower, upper] : [upper, lower];
+  const order = first.flatMap((cell, index) =>
+    second[index] ? [cell, second[index]] : [cell],
+  );
+  const count = SUPPORT_MIN + Math.floor(next() * SUPPORT_SPREAD);
+  const cell = Math.min(cellW, cellH);
+  const supports = order.slice(0, count).map(([column, row], index) =>
+    shape(
+      pick(kinds),
+      cellCentre(column, row),
+      cell *
+        (SUPPORT_FILL + next() * SUPPORT_FILL_SPREAD) *
+        (tilt ? TILTED_FILL : 1),
+      supportInks[(index + 1) % supportInks.length],
+      mode,
+    ),
+  );
+
+  return { paper, items: [hero, partner, ...supports] };
 }
