@@ -856,28 +856,40 @@ function GridPaint() {
   // The painted cells and the grid lines only redraw when they change, not
   // on every hover. The cells' group is keyed by grid, so a picture moved
   // into another grid lands afresh. Melted, a cell is the same element
-  // drawn as its lone shape: a new one lands as a dot, and sliding the melt
-  // back to 0 lands none again.
+  // drawn as its lone shape, and sliding the melt back to 0 lands none
+  // again.
   const gridId = `${state.grid.shape}-${state.grid.density}`;
-  const cells = useMemo(
-    () => (
+  // How each cell landed, fixed when it first appears: stamped onto sharp
+  // cells, or swelled onto melted ones with the joints it makes. Fixed, so
+  // moving the melt afterwards replays no landing.
+  const landings = useRef({ gridId, kinds: new Map<string, "stamp" | "swell">() });
+  const cells = useMemo(() => {
+    if (landings.current.gridId !== gridId) {
+      landings.current = { gridId, kinds: new Map() };
+    }
+    const { kinds } = landings.current;
+    for (const key of kinds.keys()) if (!state.painting[key]) kinds.delete(key);
+    return (
       <g key={gridId}>
         {Object.entries(state.painting).map(([key, fill]) => {
           const cell = tiling.cell(key);
-          return cell ? (
+          if (!cell) return null;
+          let landing = kinds.get(key);
+          if (!landing) kinds.set(key, (landing = melt ? "swell" : "stamp"));
+          return (
             <path
               key={key}
               className="grid-paint-cell"
+              data-landing={landing}
               d={melt ? meltedCell(tiling, cell, melt) : cellPath(cell)}
               fill={fill}
               stroke={melt ? fill : undefined}
             />
-          ) : null;
+          );
         })}
       </g>
-    ),
-    [gridId, melt, state.painting, tiling],
-  );
+    );
+  }, [gridId, melt, state.painting, tiling]);
 
   // Melted, the joints where cells of a colour meet, each growing in from
   // where its cells touch (see nextJointsShown). Not when the picture moved
@@ -919,7 +931,6 @@ function GridPaint() {
         d={path}
         fill={joint.color}
         stroke={joint.color}
-        data-at-vertex={cellsOf(joint).length > 2 || undefined}
         data-sudden={shown.sudden.has(joint.key) || undefined}
         style={{ transformOrigin: `${joint.origin[0]}px ${joint.origin[1]}px` }}
         onTransitionEnd={

@@ -619,13 +619,16 @@ export interface RunCorner {
   ends: [string, string];
   sides: [Point, Point];
   angle: number;
+  /** Its cell's centre. */
+  center: Point;
 }
 
 /**
  * Where cells of one colour meet at a vertex, the paint their lone shapes
  * leave out there, to draw under them. `fill` lies inside the cells: the
- * corners they share, melted as their outline is. `fillet` lies outside,
- * in the empty corner an inner bend of the outline fills in.
+ * corners they share, melted as their outline is, reaching in under their
+ * lone shapes to their centres. `fillet` lies outside, in the empty corner
+ * an inner bend of the outline fills in.
  */
 export interface Joint {
   /** The joint's name across renders: colour, vertex and cells. */
@@ -716,6 +719,7 @@ export function runsAt(tiling: Tiling, painting: Painting, id: string): Run[] {
       ends: [vertexId(before), vertexId(after)],
       sides,
       angle: Math.acos(Math.max(-1, Math.min(1, dot(...sides)))),
+      center: tiling.cell(key)!.center,
     };
     const list = byColor.get(color);
     if (list) list.push(entry);
@@ -758,8 +762,10 @@ function jointOf(vertex: Point, run: RunCorner[], reach: number) {
   const open = [...count].filter(([, n]) => n === 1).map(([end]) => end);
 
   // Walk the run from one open side to the other (or round, if it closes
-  // on itself), each corner's own melted arc in turn: the line the lone
-  // shapes leave the joint to fill.
+  // on itself), through each corner's cell centre: past the corner's own
+  // melted arc and into its lone shape, which hides the overlap. Reaching
+  // in, a joint growing from where its cells touch meets a cell still
+  // swelling into place, with no sliver of canvas between them.
   let corner = open.length
     ? run.find(({ ends }) => ends.includes(open[0]))!
     : run[0];
@@ -771,10 +777,10 @@ function jointOf(vertex: Point, run: RunCorner[], reach: number) {
   let lastSide = firstSide;
   for (let step = 0; step < run.length; step++) {
     const exit = corner.ends.find((end) => end !== entry)!;
-    const into = sideOf(corner, entry);
     const out = sideOf(corner, exit);
-    const center = cornerCenter(vertex, into, out, corner.angle, reach);
-    path += arc(at(into), at(out), center);
+    const [cx, cy] = corner.center;
+    const to = at(out);
+    path += `L${round(cx)} ${round(cy)}L${round(to[0])} ${round(to[1])}`;
     lastSide = out;
     const next = run.find((c) => c !== corner && c.ends.includes(exit));
     if (!next) break;

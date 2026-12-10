@@ -202,13 +202,26 @@ body:has(.grid-paint) {
 }
 
 // A painted cell lands like a stamp: it grows in from --stamp-scale about
-// its own centre, fading in. A repaint in another color just changes it.
+// its own centre, fading in. Painted melted, it swells from nothing on the
+// joints' own spring and time, so the dot and the joints it makes form as
+// one shape rather than a dot that the joints then catch up with. A repaint
+// in another color just changes it.
 .grid-paint-cell {
   transform-box: fill-box;
   transform-origin: center;
 
   @media (prefers-reduced-motion: no-preference) {
     animation: grid-paint-stamp var(--duration-press) var(--ease-out);
+
+    &[data-landing="swell"] {
+      animation: grid-paint-swell var(--duration-melt) var(--ease-melt);
+    }
+  }
+}
+
+@keyframes grid-paint-swell {
+  from {
+    transform: scale(0);
   }
 }
 
@@ -228,15 +241,6 @@ body:has(.grid-paint) {
       transform: scale(0);
     }
 
-    // Gathered at a vertex, three cells or more round it, a joint has no
-    // one point to grow from: it lands like a cell, from --stamp-scale,
-    // fading in, and fills its corner instead of sprouting from it.
-    &[data-at-vertex] {
-      @starting-style {
-        opacity: 0;
-        transform: scale(var(--stamp-scale));
-      }
-    }
   }
 
   // Left when a cell went, it is there at once.

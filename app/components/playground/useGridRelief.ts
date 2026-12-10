@@ -152,7 +152,10 @@ export function useGridRelief(input: ReliefInput) {
 
   // Each painted cell's height, and the ones rising (or settling) to it.
   const targets = useRef(new Map<string, number>());
-  const rises = useRef(new Map<string, { from: number; to: number; start: number }>());
+  // A rise from nothing is a cell landing: its top grows with it.
+  const rises = useRef(
+    new Map<string, { from: number; to: number; start: number; landing: boolean }>(),
+  );
   const sinking = useRef<{
     painting: Painting;
     parts: Part[];
@@ -214,10 +217,15 @@ export function useGridRelief(input: ReliefInput) {
     context.setTransform(pxPerUnit, 0, 0, pxPerUnit, 0, 0);
     context.clearRect(0, 0, FRAME, FRAME);
 
+    // Cells still landing, and how far: their parts are drawn as they come.
+    const growing = new Map<string, number>();
+    for (const [key, rise] of rises.current) {
+      if (rise.landing) growing.set(key, meltSpring((now - rise.start) / colors.melt));
+    }
     const current = sceneOf(
       tiling,
       painting,
-      partsRef.current,
+      growing.size ? partsOf(tiling, painting, latest.current.melt, growing) : partsRef.current,
       (key) => heightNow(key, now) * raised(key),
       view,
       top,
@@ -292,8 +300,11 @@ export function useGridRelief(input: ReliefInput) {
     }
     if (shown && !reducedMotion) {
       for (const [key, to] of next) {
-        const from = targets.current.has(key) ? heightNow(key, now) : 0;
-        if (Math.abs(from - to) > 0.01) rises.current.set(key, { from, to, start: now });
+        const landing = !targets.current.has(key);
+        const from = landing ? 0 : heightNow(key, now);
+        if (Math.abs(from - to) > 0.01) {
+          rises.current.set(key, { from, to, start: now, landing });
+        }
       }
     } else {
       rises.current.clear();
