@@ -2,6 +2,7 @@
 
 import React, { useEffect, useId, useMemo, useReducer, useRef, useState } from "react";
 import { Download, Plus, Trash2, Undo2 } from "lucide-react";
+import { useReducedMotion } from "motion/react";
 import { Button } from "./Button";
 import ShowcaseStage from "./ShowcaseStage";
 import Slider from "./Slider";
@@ -13,16 +14,31 @@ import {
   cursorCell,
   getTiling,
   inFrame,
+  meltedCell,
   meltedPath,
-  meltPainting,
+  meltJoints,
   moveCursor,
   resample,
   shapeGlyph,
+  type Joint,
   type Painting,
   type Point,
   type Shape,
   type Tiling,
 } from "./grid-geometry";
+import {
+  meltStep,
+  playClear,
+  playDensity,
+  playDownload,
+  playErase,
+  playMelt,
+  playPaint,
+  playShape,
+  playSwatch,
+  playTool,
+  playUndo,
+} from "./grid-paint-sounds";
 import "./GridPaint.scss";
 
 type Density = "coarse" | "medium" | "fine";
@@ -230,6 +246,101 @@ const INITIAL_STATE: State = {
   strokeBase: null,
 };
 
+// --- Melt: each colour's cells as one soft shape. -------------------------
+
+/**
+ * A painting melted, in the pieces it draws with: each cell's lone shape,
+ * over the joints where cells of a colour meet.
+ */
+interface Melted {
+  joints: Joint[];
+  cells: [fill: string, path: string][];
+}
+
+function meltedOf(tiling: Tiling, painting: Painting, melt: number): Melted {
+  return {
+    joints: meltJoints(tiling, painting, melt),
+    cells: Object.entries(painting).flatMap(([key, fill]) => {
+      const cell = tiling.cell(key);
+      return cell ? [[fill, meltedCell(tiling, cell, melt)] as [string, string]] : [];
+    }),
+  };
+}
+
+/**
+ * Melted pieces in the order they draw: every colour's fillets first, so
+ * one reaching into another colour's corner shows only where that colour
+ * has none, then the joints' fills, then the cells.
+ */
+function meltedLayers({ joints, cells }: Melted): [fill: string, path: string][] {
+  return [
+    ...joints.flatMap(({ color, fillet }) =>
+      fillet ? [[color, fillet] as [string, string]] : [],
+    ),
+    ...joints.map(({ color, fill }) => [color, fill] as [string, string]),
+    ...cells,
+  ];
+}
+
+/**
+ * The joints on the frame, and how they got there. Paint that lands grows
+ * the joints it makes; paint rubbed off takes its joints with it at once,
+ * as a melted shape splits in one go.
+ */
+interface JointsShown {
+  /** The painting's joints, as last drawn. */
+  joints: Joint[];
+  gridId: string;
+  /**
+   * A joint a cell joined, so a bigger one replaced it (its run of cells
+   * grew): held under the new one until that has grown in over it.
+   */
+  held: { joint: Joint; under: string }[];
+  /**
+   * A joint that replaced a bigger one, a cell having left its run: there
+   * at once, as the shape it is left with.
+   */
+  sudden: Set<string>;
+}
+
+// A joint's key is "colour|vertex|cells": where it is, and what it joins.
+const siteOf = ({ key }: Joint) => key.slice(0, key.lastIndexOf("|"));
+const cellsOf = ({ key }: Joint) => key.slice(key.lastIndexOf("|") + 1).split(" ");
+const within = (inner: Joint, outer: Joint) => {
+  const cells = new Set(cellsOf(outer));
+  return siteOf(inner) === siteOf(outer) && cellsOf(inner).every((key) => cells.has(key));
+};
+
+function nextJointsShown(
+  shown: JointsShown,
+  joints: Joint[],
+  gridId: string,
+  animate: boolean,
+): JointsShown {
+  if (!animate || gridId !== shown.gridId) {
+    return { joints, gridId, held: [], sudden: new Set() };
+  }
+  const present = new Set(joints.map(({ key }) => key));
+  const before = new Set(shown.joints.map(({ key }) => key));
+  const added = joints.filter(({ key }) => !before.has(key));
+  // Held joints stay only while what they're held under is still coming in.
+  const held = shown.held.filter(
+    ({ joint, under }) => present.has(under) && !present.has(joint.key),
+  );
+  const sudden = new Set([...shown.sudden].filter((key) => present.has(key)));
+  for (const old of shown.joints) {
+    if (present.has(old.key)) continue;
+    const grown = added.find((joint) => within(old, joint));
+    if (grown) {
+      held.push({ joint: old, under: grown.key });
+      continue;
+    }
+    const shrunk = added.find((joint) => within(joint, old));
+    if (shrunk) sudden.add(shrunk.key);
+  }
+  return { joints, gridId, held, sudden };
+}
+
 // --- Clearing: the paint evaporates. --------------------------------------
 
 /** A cleared picture, drawn evaporating until its last colour is gone. */
@@ -247,8 +358,8 @@ interface Clearing {
    */
   rows: { at: number; patches: [fill: string, path: string][]; joints: string }[];
   /**
-   * Melted, the picture is one shape per colour rather than cells: it is
-   * drawn once, as `shapes`, and each band shows the part of it over one
+   * Melted, the picture is soft shapes rather than cells: it is drawn
+   * once, as `shapes`, and each band shows the part of it over one
    * row of cells, on that row's beat. The colour fades where it is, since
    * a band rising would tear the shape at its edges. `rows` is then empty.
    */
@@ -320,7 +431,7 @@ function meltedClearingOf(
     painting,
     rows: [],
     melted: {
-      shapes: meltPainting(tiling, painting, melt),
+      shapes: meltedLayers(meltedOf(tiling, painting, melt)),
       bands: rows.map((row) => ({
         at: (row[0].center[1] - top) / FRAME,
         path: row.map(cellPath).join(""),
@@ -361,16 +472,19 @@ function downloadPng(tiling: Tiling, painting: Painting, melt: number) {
   const context = canvas.getContext("2d");
   if (!context) return;
   context.scale(EXPORT_SCALE, EXPORT_SCALE);
+  context.lineJoin = "round";
+  context.lineWidth = EXPORT_SEAM;
   if (melt) {
-    // One shape per colour, with no seams inside it to hide. A canvas
-    // path takes the SVG path as it is.
-    for (const [color, path] of meltPainting(tiling, painting, melt)) {
+    // The pieces in the order the frame draws them, stroked like the
+    // cells; a canvas path takes the SVG path as it is.
+    for (const [color, path] of meltedLayers(meltedOf(tiling, painting, melt))) {
+      const shape = new Path2D(path);
       context.fillStyle = color;
-      context.fill(new Path2D(path));
+      context.strokeStyle = color;
+      context.fill(shape);
+      context.stroke(shape);
     }
   } else {
-    context.lineJoin = "round";
-    context.lineWidth = EXPORT_SEAM;
     for (const [key, color] of Object.entries(painting)) {
       const cell = tiling.cell(key);
       if (!cell) continue;
@@ -420,6 +534,9 @@ function GridPaint() {
   // cuts every corner back half a side.
   const [melt, setMelt] = useState(0);
   const melted = melt > 0;
+  // The melt's last tenth, so the slider drips once as it passes each.
+  const meltTenth = useRef(0);
+  const reducedMotion = useReducedMotion();
 
   const frameRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -484,6 +601,19 @@ function GridPaint() {
     }
   };
 
+  // A stroke sounds once for the cells it actually changes, at the last of
+  // them: paint lands as a note, the eraser scrubs.
+  const soundStroke = (keys: string[], color: string | null) => {
+    const changed = keys.filter((key) =>
+      color ? state.painting[key] !== color : key in state.painting,
+    );
+    const last = changed.at(-1);
+    if (!last) return;
+    const at = tiling.cell(last)!.center;
+    if (color) playPaint(at, melted);
+    else playErase(at);
+  };
+
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (stroke.current || !palette) return;
     const erases =
@@ -501,6 +631,7 @@ function GridPaint() {
 
     const keys = new Set<string>();
     cellsAlong(point, point, keys);
+    soundStroke([...keys], strokeColor);
     dispatch({ type: "stroke-start" });
     dispatch({ type: "stroke", keys: [...keys], color: strokeColor });
   };
@@ -518,6 +649,7 @@ function GridPaint() {
         active.last = point;
       }
       if (keys.size) {
+        soundStroke([...keys], active.color);
         dispatch({ type: "stroke", keys: [...keys], color: active.color });
       }
       return;
@@ -537,12 +669,10 @@ function GridPaint() {
 
   const applyAt = (point: Point) => {
     if (!palette) return;
+    const keys = [cursorCell(tiling, point)];
+    soundStroke(keys, paint);
     dispatch({ type: "stroke-start" });
-    dispatch({
-      type: "stroke",
-      keys: [cursorCell(tiling, point)],
-      color: paint,
-    });
+    dispatch({ type: "stroke", keys, color: paint });
     dispatch({ type: "stroke-end" });
   };
 
@@ -575,10 +705,16 @@ function GridPaint() {
     if (cursor) setCursor(next.cell(cursorCell(next, cursor))!.anchor);
     // The grid swaps at once, and colour drawn on the old one goes with it.
     setClearings((current) => (current.length ? [] : current));
+    if (grid.shape !== state.grid.shape) playShape(grid.shape);
+    if (grid.density !== state.grid.density) playDensity(grid.density);
     dispatch({ type: "grid", grid });
   };
 
   const pick = (id: SwatchId) => {
+    if (id !== swatch) {
+      const index = SWATCHES.findIndex((entry) => entry.id === id);
+      playSwatch(index < 0 ? SWATCHES.length : index);
+    }
     setSwatch(id);
     // Picking a color means painting with it.
     setTool("brush");
@@ -600,6 +736,7 @@ function GridPaint() {
     setClearings((current) =>
       current.filter((clearing) => clearing.painting !== previous.painting),
     );
+    playUndo();
     dispatch({ type: "undo" });
     setAnnouncement("Undone");
   };
@@ -622,11 +759,13 @@ function GridPaint() {
         setClearings((current) => [...current, clearing]);
       }
     }
+    playClear();
     dispatch({ type: "clear" });
     setAnnouncement("Frame cleared");
   };
 
   const onDownload = () => {
+    playDownload();
     downloadPng(tiling, state.painting, melt);
     setAnnouncement(`Downloading ${EXPORT_NAME}`);
   };
@@ -648,36 +787,89 @@ function GridPaint() {
 
   // The painted cells and the grid lines only redraw when they change, not
   // on every hover. The cells' group is keyed by grid, so a picture moved
-  // into another grid lands afresh. Melted, the cells stay, hidden: back at
-  // 0 they are simply there, rather than every one landing again.
+  // into another grid lands afresh. Melted, a cell is the same element
+  // drawn as its lone shape: a new one lands as a dot, and sliding the melt
+  // back to 0 lands none again.
   const gridId = `${state.grid.shape}-${state.grid.density}`;
   const cells = useMemo(
     () => (
-      <g key={gridId} visibility={melted ? "hidden" : undefined}>
+      <g key={gridId}>
         {Object.entries(state.painting).map(([key, fill]) => {
           const cell = tiling.cell(key);
           return cell ? (
-            <polygon
+            <path
               key={key}
               className="grid-paint-cell"
-              points={cell.svgPoints}
+              d={melt ? meltedCell(tiling, cell, melt) : cellPath(cell)}
               fill={fill}
+              stroke={melt ? fill : undefined}
             />
           ) : null;
         })}
       </g>
     ),
-    [gridId, melted, state.painting, tiling],
+    [gridId, melt, state.painting, tiling],
   );
-  // Melted, each colour is one shape, drawn over the grid.
-  const shapes = useMemo(
-    () =>
-      melted &&
-      meltPainting(tiling, state.painting, melt).map(([fill, path]) => (
-        <path key={fill} d={path} fill={fill} />
-      )),
+
+  // Melted, the joints where cells of a colour meet, each growing in from
+  // where its cells touch (see nextJointsShown). Not when the picture moved
+  // to another grid, or with motion reduced: then they're simply there.
+  const joints = useMemo(
+    () => (melted ? meltJoints(tiling, state.painting, melt) : []),
     [melted, melt, state.painting, tiling],
   );
+  const [shown, setShown] = useState<JointsShown>({
+    joints,
+    gridId,
+    held: [],
+    sudden: new Set(),
+  });
+  if (shown.joints !== joints) {
+    setShown(nextJointsShown(shown, joints, gridId, !reducedMotion));
+  }
+  // A joint grown in releases the ones held under it.
+  const grownIn = (key: string) =>
+    setShown((current) => ({
+      ...current,
+      held: current.held.filter(({ under }) => under !== key),
+    }));
+  const jointLayers = useMemo(() => {
+    // In one order by name, so a joint keeps its place in the DOM, and its
+    // transition runs on, whatever comes and goes round it.
+    const all = [
+      ...joints.map((joint) => ({ joint, held: false })),
+      ...shown.held.map(({ joint }) => ({ joint, held: true })),
+    ].sort((a, b) => (a.joint.key < b.joint.key ? -1 : 1));
+    const piece = (
+      { joint, held }: (typeof all)[number],
+      path: string,
+      grows: boolean,
+    ) => (
+      <path
+        key={joint.key}
+        className="grid-paint-joint"
+        d={path}
+        fill={joint.color}
+        stroke={joint.color}
+        data-at-vertex={cellsOf(joint).length > 2 || undefined}
+        data-sudden={shown.sudden.has(joint.key) || undefined}
+        style={{ transformOrigin: `${joint.origin[0]}px ${joint.origin[1]}px` }}
+        onTransitionEnd={
+          grows && !held
+            ? (event) => {
+                if (event.propertyName === "transform") grownIn(joint.key);
+              }
+            : undefined
+        }
+      />
+    );
+    return {
+      fillets: all.flatMap((entry) =>
+        entry.joint.fillet ? [piece(entry, entry.joint.fillet, false)] : [],
+      ),
+      fills: all.map((entry) => piece(entry, entry.joint.fill, true)),
+    };
+  }, [joints, shown.held, shown.sudden]);
   // A line between two painted cells is drawn fainter than one with a bare
   // cell beside it, so a painted patch reads as one.
   const lines = useMemo(() => {
@@ -726,8 +918,14 @@ function GridPaint() {
           {meltedClearing && (
             <defs>
               <g id={`${clearingIds}-${id}`}>
-                {meltedClearing.shapes.map(([fill, path]) => (
-                  <path key={fill} d={path} fill={fill} />
+                {meltedClearing.shapes.map(([fill, path], index) => (
+                  <path
+                    key={index}
+                    className="grid-paint-seam"
+                    d={path}
+                    fill={fill}
+                    stroke={fill}
+                  />
                 ))}
               </g>
             </defs>
@@ -819,8 +1017,9 @@ function GridPaint() {
             focusable="false"
           >
             {melted && lines}
+            <g>{jointLayers.fillets}</g>
+            <g>{jointLayers.fills}</g>
             {cells}
-            {shapes}
             {!melted && lines}
             {evaporating}
             {meltedPreview ? (
@@ -857,12 +1056,14 @@ function GridPaint() {
             <VariantSwitcher
               label="Cell shape"
               options={SHAPE_OPTIONS}
+              sound="none"
               value={state.grid.shape}
               onChange={(shape) => changeGrid({ ...state.grid, shape })}
             />
             <VariantSwitcher
               label="Density"
               options={DENSITY_OPTIONS}
+              sound="none"
               value={state.grid.density}
               onChange={(density) => changeGrid({ ...state.grid, density })}
             />
@@ -873,7 +1074,13 @@ function GridPaint() {
               <Slider
                 label="Melt"
                 value={melt * 100}
-                onChange={(percent) => setMelt(Math.round(percent) / 100)}
+                onChange={(percent) => {
+                  const next = Math.round(percent) / 100;
+                  const tenth = meltStep(next);
+                  if (tenth !== meltTenth.current) playMelt(tenth);
+                  meltTenth.current = tenth;
+                  setMelt(next);
+                }}
                 celebrate={false}
                 readout="end"
               />
@@ -885,8 +1092,12 @@ function GridPaint() {
             <VariantSwitcher
               label="Tool"
               options={TOOL_OPTIONS}
+              sound="none"
               value={tool}
-              onChange={setTool}
+              onChange={(next) => {
+                playTool(next, melted);
+                setTool(next);
+              }}
             />
             <fieldset className="grid-paint-swatches">
               <legend className="sr-only">Color</legend>
@@ -941,6 +1152,7 @@ function GridPaint() {
               variant="ghost"
               icon={Undo2}
               disabled={!state.history.length}
+              data-sound="none"
               onClick={onUndo}
             >
               Undo
@@ -949,7 +1161,7 @@ function GridPaint() {
               variant="ghost"
               icon={Trash2}
               disabled={empty}
-              data-sound="swoosh"
+              data-sound="none"
               onClick={onClear}
             >
               Clear
@@ -958,7 +1170,7 @@ function GridPaint() {
               variant="outline"
               icon={Download}
               disabled={empty}
-              data-sound="send"
+              data-sound="none"
               onClick={onDownload}
             >
               Download PNG

@@ -41,6 +41,14 @@ export interface Tiling {
   edges: Edge[];
   /** Length of a cell's side: every cell of a tiling has sides this long. */
   side: number;
+  /** The cells that have each vertex, by the vertex's name. */
+  around: Map<string, VertexCell[]>;
+}
+
+/** A cell at a vertex: which cell, and which of its corners the vertex is. */
+export interface VertexCell {
+  key: string;
+  corner: number;
 }
 
 export interface Edge {
@@ -57,6 +65,9 @@ export function inFrame(x: number, y: number) {
 // One decimal is a twentieth of a pixel at the frame's largest size, and
 // keeps the server HTML of a fine grid small.
 const round = (value: number) => Math.round(value * 10) / 10;
+
+/** A vertex's name: rounded, the same from every cell that has it. */
+const vertexId = ([x, y]: Point) => `${round(x)},${round(y)}`;
 
 interface Candidate {
   key: string;
@@ -119,6 +130,15 @@ function assemble(
       else edges.set(id, { path: `M${from}L${to}`, cells: [key] });
     });
   }
+  const around = new Map<string, VertexCell[]>();
+  for (const { key, points } of cells) {
+    points.forEach((point, corner) => {
+      const id = vertexId(point);
+      const list = around.get(id);
+      if (list) list.push({ key, corner });
+      else around.set(id, [{ key, corner }]);
+    });
+  }
   return {
     cells,
     cell: (key) => byKey.get(key),
@@ -129,6 +149,7 @@ function assemble(
     sampleGap: square / 4,
     edges: [...edges.values()],
     side,
+    around,
   };
 }
 
@@ -420,9 +441,6 @@ export function resample(
 
 // --- Melt: a colour's cells drawn as one soft shape. ----------------------
 
-/** A vertex's name: rounded, the same from every cell that has it. */
-const vertexId = ([x, y]: Point) => `${round(x)},${round(y)}`;
-
 const minus = ([ax, ay]: Point, [bx, by]: Point): Point => [ax - bx, ay - by];
 const cross = ([ax, ay]: Point, [bx, by]: Point) => ax * by - ay * bx;
 const dot = ([ax, ay]: Point, [bx, by]: Point) => ax * bx + ay * by;
@@ -567,20 +585,190 @@ export function meltedPath(
     .join("");
 }
 
-/** A painting melted: each colour's cells as one path, in paint order. */
-export function meltPainting(
+/** A cell drawn alone, every corner melted `melt` of the way. */
+export function meltedCell(tiling: Tiling, cell: Cell, melt: number): string {
+  return meltLoop(cell.points, (melt * tiling.side) / 2);
+}
+
+const plus = ([ax, ay]: Point, [bx, by]: Point): Point => [ax + bx, ay + by];
+const times = ([x, y]: Point, factor: number): Point => [x * factor, y * factor];
+const unit = (vector: Point) => times(vector, 1 / Math.hypot(...vector));
+
+/** An SVG arc from where the path is to `to`, round `center`. */
+function arc(from: Point, to: Point, center: Point): string {
+  const radius = round(Math.hypot(...minus(from, center)));
+  // Every arc here is under a half turn; SVG's sweep flag 1 is clockwise
+  // on screen, where y runs down.
+  const sweep = cross(minus(from, center), minus(to, center)) > 0 ? 1 : 0;
+  return `A${radius} ${radius} 0 0 ${sweep} ${round(to[0])} ${round(to[1])}`;
+}
+
+/**
+ * The arc that melts a corner: tangent to both sides `reach` from the
+ * vertex, its centre on the corner's bisector. `a` and `b` are unit
+ * vectors from the vertex along the two sides, `angle` the corner's.
+ */
+function cornerCenter(vertex: Point, a: Point, b: Point, angle: number, reach: number) {
+  return plus(vertex, times(unit(plus(a, b)), reach / Math.cos(angle / 2)));
+}
+
+/** One cell's corner at a vertex: its sides there, and its angle. */
+interface CornerAt {
+  key: string;
+  /** The far ends of its two sides, by vertex name, and the sides as units. */
+  ends: [string, string];
+  sides: [Point, Point];
+  angle: number;
+}
+
+/**
+ * Where cells of one colour meet at a vertex, the paint their lone shapes
+ * leave out there, to draw under them. `fill` lies inside the cells: the
+ * corners they share, melted as their outline is. `fillet` lies outside,
+ * in the empty corner an inner bend of the outline fills in.
+ */
+export interface Joint {
+  /** The joint's name across renders: colour, vertex and cells. */
+  key: string;
+  color: string;
+  fill: string;
+  fillet: string | null;
+  /**
+   * Where it grows from: the point two cells first touch (the middle of
+   * the side they share, at a full melt), or the vertex where it gathers
+   * more than two.
+   */
+  origin: Point;
+}
+
+// Below this, in radians, a run of corners adds up to a straight line.
+const FLAT = 1e-6;
+
+/**
+ * The joints of a painting melted `melt` of the way. A painting draws
+ * melted as each cell's lone shape (`meltedCell`) over its joints: the two
+ * together make the same shape as `meltedPath`, but each joint is a piece
+ * that can grow in and shrink away on its own.
+ */
+export function meltJoints(
   tiling: Tiling,
   painting: Painting,
   melt: number,
-): [color: string, path: string][] {
-  const byColor = new Map<string, string[]>();
-  for (const [key, color] of Object.entries(painting)) {
-    const keys = byColor.get(color);
-    if (keys) keys.push(key);
-    else byColor.set(color, [key]);
+): Joint[] {
+  const reach = (melt * tiling.side) / 2;
+  if (!reach) return [];
+  const joints: Joint[] = [];
+  const vertices = new Set<string>();
+  for (const key of Object.keys(painting)) {
+    for (const point of tiling.cell(key)?.points ?? []) vertices.add(vertexId(point));
   }
-  return [...byColor].map(([color, keys]) => [
-    color,
-    meltedPath(tiling, keys, melt),
-  ]);
+
+  for (const id of vertices) {
+    const atVertex = tiling.around.get(id) ?? [];
+    const vertex = tiling.cell(atVertex[0].key)!.points[atVertex[0].corner];
+    // The painted corners here, by colour.
+    const byColor = new Map<string, CornerAt[]>();
+    for (const { key, corner } of atVertex) {
+      const color = painting[key];
+      if (!color) continue;
+      const points = tiling.cell(key)!.points;
+      const before = points.at(corner - 1)!;
+      const after = points[(corner + 1) % points.length];
+      const sides: [Point, Point] = [unit(minus(before, vertex)), unit(minus(after, vertex))];
+      const entry: CornerAt = {
+        key,
+        ends: [vertexId(before), vertexId(after)],
+        sides,
+        angle: Math.acos(Math.max(-1, Math.min(1, dot(...sides)))),
+      };
+      const list = byColor.get(color);
+      if (list) list.push(entry);
+      else byColor.set(color, [entry]);
+    }
+
+    for (const [color, corners] of byColor) {
+      // Runs: corners joined through the sides they share at this vertex.
+      const unvisited = new Set(corners);
+      while (unvisited.size) {
+        const run = [unvisited.values().next().value!];
+        unvisited.delete(run[0]);
+        for (let index = 0; index < run.length; index++) {
+          for (const other of [...unvisited]) {
+            if (other.ends.some((end) => run[index].ends.includes(end))) {
+              run.push(other);
+              unvisited.delete(other);
+            }
+          }
+        }
+        // A lone corner is melted by its cell's own shape already.
+        if (run.length < 2) continue;
+        const joint = jointOf(vertex, run, reach);
+        joints.push({
+          key: `${color}|${id}|${run.map(({ key }) => key).sort().join(" ")}`,
+          color,
+          ...joint,
+        });
+      }
+    }
+  }
+  return joints;
+}
+
+/** The joint of a run of two or more corners of one colour at a vertex. */
+function jointOf(vertex: Point, run: CornerAt[], reach: number) {
+  const at = (side: Point) => plus(vertex, times(side, reach));
+  const count = new Map<string, number>();
+  for (const { ends } of run) for (const end of ends) count.set(end, (count.get(end) ?? 0) + 1);
+  const open = [...count].filter(([, n]) => n === 1).map(([end]) => end);
+
+  // Walk the run from one open side to the other (or round, if it closes
+  // on itself), each corner's own melted arc in turn: the line the lone
+  // shapes leave the joint to fill.
+  let corner = open.length
+    ? run.find(({ ends }) => ends.includes(open[0]))!
+    : run[0];
+  let entry = open.length ? open[0] : corner.ends[0];
+  const sideOf = (c: CornerAt, end: string) => c.sides[c.ends.indexOf(end)];
+  const firstSide = sideOf(corner, entry);
+  const start = at(firstSide);
+  let path = `M${round(start[0])} ${round(start[1])}`;
+  let lastSide = firstSide;
+  for (let step = 0; step < run.length; step++) {
+    const exit = corner.ends.find((end) => end !== entry)!;
+    const into = sideOf(corner, entry);
+    const out = sideOf(corner, exit);
+    const center = cornerCenter(vertex, into, out, corner.angle, reach);
+    path += arc(at(into), at(out), center);
+    lastSide = out;
+    const next = run.find((c) => c !== corner && c.ends.includes(exit));
+    if (!next) break;
+    corner = next;
+    entry = exit;
+  }
+
+  const total = run.reduce((sum, c) => sum + c.angle, 0);
+  const meet = run.length === 2 ? at(sideOfShared(run)) : vertex;
+  if (!open.length) return { fill: `${path}Z`, fillet: null, origin: vertex };
+
+  const end = at(lastSide);
+  if (total < Math.PI - FLAT) {
+    // An outer bend, rounded across the whole run.
+    const center = cornerCenter(vertex, lastSide, firstSide, total, reach);
+    return { fill: `${path}${arc(end, start, center)}Z`, fillet: null, origin: meet };
+  }
+  // Straight or an inner bend: the fill closes through the vertex, and an
+  // inner bend fills the empty corner beyond it.
+  const v = `L${round(vertex[0])} ${round(vertex[1])}`;
+  const fill = `${path}${v}Z`;
+  if (total < Math.PI + FLAT) return { fill, fillet: null, origin: meet };
+  const gap = 2 * Math.PI - total;
+  const center = cornerCenter(vertex, lastSide, firstSide, gap, reach);
+  const fillet = `M${round(vertex[0])} ${round(vertex[1])}L${round(end[0])} ${round(end[1])}${arc(end, start, center)}Z`;
+  return { fill, fillet, origin: meet };
+}
+
+/** The unit vector along the side two corners share. */
+function sideOfShared([a, b]: CornerAt[]): Point {
+  const shared = a.ends.find((end) => b.ends.includes(end))!;
+  return a.sides[a.ends.indexOf(shared)];
 }

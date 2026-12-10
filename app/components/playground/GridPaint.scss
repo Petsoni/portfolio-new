@@ -86,6 +86,51 @@ $joined-line-opacity: 0.3;
   }
 }
 
+// Melted, the paint where cells of a colour meet. A joint grows in from
+// the point its cells touch (its inline transform-origin, in the frame's
+// units), on a transition rather than keyframes, so one caught growing
+// carries on from wherever it has got to.
+.grid-paint-joint {
+  transform-box: view-box;
+
+  @media (prefers-reduced-motion: no-preference) {
+    transition:
+      transform var(--duration-melt) var(--ease-melt),
+      opacity var(--duration-melt) var(--ease-out);
+
+    @starting-style {
+      transform: scale(0);
+    }
+
+    // Gathered at a vertex, three cells or more round it, a joint has no
+    // one point to grow from: it lands like a cell, from --stamp-scale,
+    // fading in, and fills its corner instead of sprouting from it.
+    &[data-at-vertex] {
+      @starting-style {
+        opacity: 0;
+        transform: scale(var(--stamp-scale));
+      }
+    }
+  }
+
+  // Left when a cell went, it is there at once.
+  &[data-sudden] {
+    transition: none;
+  }
+}
+
+// Melted pieces of one colour meet edge to edge; each is also stroked in
+// its colour, this wide on screen, so no hairline of canvas shows between.
+$seam-width: 1px;
+
+.grid-paint-joint,
+.grid-paint-cell,
+.grid-paint-seam {
+  stroke-width: $seam-width;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
 @keyframes grid-paint-stamp {
   from {
     opacity: 0;

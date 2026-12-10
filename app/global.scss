@@ -143,6 +143,36 @@ body {
   --duration-clear-sweep: 480ms;
   --ease-evaporate: cubic-bezier(0.61, 1, 0.88, 1);
   --evaporate-rise: 25%;
+  // Melted, where two cells of a colour meet, the paint between them grows
+  // out from where they touch over --duration-melt on --ease-melt: a
+  // spring (damping ratio 0.65) that overshoots by 7% and settles, so the
+  // join wobbles once like something wet. A join that goes shrinks back
+  // over --duration-ui on --ease-out: an overshoot past nothing would turn
+  // it inside out.
+  --duration-melt: 300ms;
+  --ease-melt: linear(
+    0,
+    0.053 5%,
+    0.181 10%,
+    0.343 15%,
+    0.511 20%,
+    0.665 25%,
+    0.796 30%,
+    0.899 35%,
+    0.973 40%,
+    1.023 45%,
+    1.053 50%,
+    1.066 55%,
+    1.068 60%,
+    1.062 65%,
+    1.052 70%,
+    1.041 75%,
+    1.03 80%,
+    1.02 85%,
+    1.011 90%,
+    1.005 95%,
+    1
+  );
 
   // Focus ring: one indicator for every focusable element, in the heading
   // color of the current theme — 10.9:1 on the light page, 16.6:1 on the
