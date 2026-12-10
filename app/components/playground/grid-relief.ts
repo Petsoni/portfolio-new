@@ -246,15 +246,43 @@ function clockwise(points: Point[]) {
  * (rounded across the pair, for two triangles at an outer bend). Where an
  * inner bend's empty corner lies over an unpainted cell, a fillet fills it.
  * Together they are the melted shape, standing at its colour's height.
+ *
+ * `growing` holds cells still landing, each with how far it has got (the
+ * spring's progress, past 1 as it overshoots). A landing cell's top grows
+ * from its centre; a neighbour's corner it joins sharpens from round as it
+ * comes, and a fillet it makes grows in: the shape forms as one, rather
+ * than the joined outline appearing at once round a cell still to come.
  */
-export function partsOf(tiling: Tiling, painting: Painting, melt: number): Part[] {
+export function partsOf(
+  tiling: Tiling,
+  painting: Painting,
+  melt: number,
+  growing?: Map<string, number>,
+): Part[] {
   const board = boardOf(tiling);
   const reach = (melt * tiling.side) / 2;
-  const runsCache = new Map<string, Run[]>();
-  const runs = (id: string) => {
-    let found = runsCache.get(id);
-    if (!found) runsCache.set(id, (found = runsAt(tiling, painting, id)));
-    return found;
+  const cache = (picture: Painting) => {
+    const found = new Map<string, Run[]>();
+    return (id: string) => {
+      let at = found.get(id);
+      if (!at) found.set(id, (at = runsAt(tiling, picture, id)));
+      return at;
+    };
+  };
+  const runs = cache(painting);
+  // The picture as it stood before the landing cells: their neighbours'
+  // corners as they were.
+  const landed = growing?.size
+    ? cache(Object.fromEntries(Object.entries(painting).filter(([key]) => !growing.has(key))))
+    : null;
+  // How far the landing cells in a run have come: the least of them.
+  const landing = (run: Run) => {
+    let least = 1;
+    for (const { key } of run.corners) {
+      const share = growing?.get(key);
+      if (share !== undefined) least = Math.min(least, Math.max(0, share));
+    }
+    return least;
   };
 
   const parts: Part[] = [];
@@ -272,7 +300,18 @@ export function partsOf(tiling: Tiling, painting: Painting, melt: number): Part[
         : undefined;
       const own = run?.corners.find((c) => c.key === key);
       let shape: Point[] = [vertex];
-      if (run && own && run.corners.length === 1) {
+      // A corner a landing cell joins: round as it was, sharpening as the
+      // cell comes.
+      const before =
+        run && landed && !growing!.has(key) && run.corners.some((c) => growing!.has(c.key))
+          ? landed(vertexId(vertex)).find(
+              (r) => r.color === color && r.corners.some((c) => c.key === key),
+            )
+          : undefined;
+      if (before && own && before.corners.length === 1 && run!.corners.length > 1) {
+        const left = reach * (1 - landing(run!));
+        if (left > FLAT) shape = bend(vertex, own.sides[0], own.sides[1], own.angle, left);
+      } else if (run && own && run.corners.length === 1) {
         shape = bend(vertex, own.sides[0], own.sides[1], own.angle, reach);
       } else if (run && own && run.open.length === 2 && run.angle < Math.PI - FLAT) {
         // Two cells at an outer bend share one rounded corner: this cell
@@ -297,7 +336,17 @@ export function partsOf(tiling: Tiling, painting: Painting, melt: number): Part[
         );
       });
     });
-    parts.push({ over: key, owner: key, color, points, edges });
+    // A landing cell grows from its centre with the spring.
+    const grown = growing?.get(key);
+    const [cx, cy] = block.cell.center;
+    const scaled =
+      grown === undefined
+        ? points
+        : points.map(([x, y]): Point => [
+            cx + (x - cx) * Math.max(0, grown),
+            cy + (y - cy) * Math.max(0, grown),
+          ]);
+    parts.push({ over: key, owner: key, color, points: scaled, edges });
   }
 
   if (!reach) return parts;
@@ -323,7 +372,10 @@ export function partsOf(tiling: Tiling, painting: Painting, melt: number): Part[
         const holder = run.corners.find((c) => c.ends.includes(end))!;
         return holder.sides[holder.ends.indexOf(end)];
       });
-      const arc = bend(run.vertex, a, b, 2 * Math.PI - run.angle, reach);
+      // A fillet a landing cell makes grows in with it.
+      const filletReach = reach * landing(run);
+      if (filletReach <= FLAT) continue;
+      const arc = bend(run.vertex, a, b, 2 * Math.PI - run.angle, filletReach);
       let points: Point[] = [run.vertex, ...arc];
       let edges: Edge[] = [
         { kind: "attached" },
