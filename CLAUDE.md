@@ -8,5 +8,5 @@ Motion: transform and opacity only. UI transitions 150–300ms, ease-out or spri
 Semantic HTML first, ARIA only where HTML can't do it.
 No new dependencies unless the benefit is significant; state it when you add one. Radix is already in Petar's stack and is fine to use.
 Never invent content: metrics, roles, dates or URLs. Leave TODO(petar): … markers.
-One task = one commit, conventional commit message. Run the verification for that task before committing.
+Don't commit, push or open a PR after a change. Run the task's verification, leave the change uncommitted and say which files it touched, so Petar can review it. Commit or open a PR only when he asks; then one task = one commit with a conventional commit message.
 Keep the visual direction. The minimal look is good; these fixes are about hierarchy, behavior and content, not a restyle.
