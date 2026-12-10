@@ -1,16 +1,23 @@
 // ---------------------------------------------------------------------------
-// GridPaint — the paint frame and its panel. The panel sits on the frame's
-// right while both fit and drops under it when they don't, with no
-// breakpoint: the frame takes the room, the panel holds its width.
+// GridPaint — a full-window board, laid out as Poster Studio is: three
+// floating panels on the sunken surface, what the board is on the left,
+// the board in the middle, and on the right everything that acts on it.
+// Narrower than $stack-below, they stack in that order and the page
+// scrolls.
 // ---------------------------------------------------------------------------
 
-// The panel's width beside the frame, and the narrowest the frame gets
-// before the panel wraps under it.
-$panel-width: 256px;
-$frame-min: 280px;
-// Beside each other, the frame takes all the spare room: its grow factor
-// dwarfs the panel's 1. Alone on a line, each fills it.
-$frame-grow: 999;
+$about-width: 248px;
+// Wide enough for the four shapes and three densities on one row each.
+$inspector-width: 312px;
+// Below this width the three columns stack.
+$stack-below: 1024px;
+// Stacked, the board is never taller than this much of the screen.
+$stage-stacked-height: 78svh;
+// Panels are concentric with the controls inside them.
+$panel-radius: calc(var(--radius-control) + var(--space-1));
+// The inspector's top row lines its icons' glyphs, not their circles, up
+// with the panel's edges.
+$icon-size: 16px;
 
 // A swatch: a dot in a tap-sized target; picked, a ring $ring-gap outside.
 $swatch-dot: 28px;
@@ -26,24 +33,123 @@ $preview-opacity: 0.4;
 // A grid line between two painted cells shows at this strength.
 $joined-line-opacity: 0.3;
 
-.grid-paint {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: var(--space-8);
-  width: 100%;
+// The board takes the whole window: the site's header and footer step
+// aside (its two settings move into the inspector), and the page stops
+// scrolling under it.
+body:has(.grid-paint) {
+  overflow: hidden;
+
+  .site-header,
+  .site-footer {
+    display: none;
+  }
 }
 
-// --- The frame ------------------------------------------------------------
+.grid-paint {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  grid-template-columns: $about-width minmax(0, 1fr) $inspector-width;
+  grid-template-rows: minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--surface-sunken);
+
+  // Stacked, each row is as tall as what is in it, and the board scrolls.
+  @media (max-width: $stack-below) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    grid-auto-rows: max-content;
+    overflow-y: auto;
+  }
+}
+
+.grid-paint-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-4);
+  border: 1px solid var(--line-subtle);
+  border-radius: $panel-radius;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-tactile);
+
+  @media (max-width: $stack-below) {
+    overflow: visible;
+  }
+}
+
+// --- About ------------------------------------------------------------------
+
+.grid-paint-heading {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+// The page's h1, set small: in a tool, the work is the headline.
+.grid-paint-title {
+  margin-top: var(--space-2);
+  font-size: var(--text-lede);
+  line-height: var(--leading-lede);
+  letter-spacing: var(--tracking-body);
+  text-box: none;
+}
+
+.grid-paint-subtitle,
+.grid-paint-about {
+  color: var(--ink-muted);
+}
+
+.grid-paint-source {
+  margin-top: auto;
+
+  a {
+    font-weight: 500;
+    text-decoration: underline;
+    text-underline-position: from-font;
+  }
+}
+
+// --- The board --------------------------------------------------------------
+
+.grid-paint-workspace {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+
+// The board is as large as the stage allows, square. Stacked, the stage is
+// as tall as the board, which fills its width up to $stage-stacked-height.
+.grid-paint-stage {
+  --stage-height: 100cqh;
+  container-type: size;
+  justify-self: stretch;
+  display: grid;
+  place-items: center;
+  min-height: 0;
+
+  @media (max-width: $stack-below) {
+    --stage-height: #{$stage-stacked-height};
+    container-type: inline-size;
+  }
+}
 
 .grid-paint-frame {
   position: relative;
-  flex: $frame-grow 1 $frame-min;
-  min-width: 0;
+  width: min(100cqw, var(--stage-height));
   aspect-ratio: 1;
   overflow: hidden;
-  border: 1px solid var(--line-border);
   border-radius: var(--radius-control);
+  // A ring, not a border: a border would take from the picture's square.
+  box-shadow:
+    0 0 0 1px var(--line-border),
+    var(--shadow-tactile);
   background: var(--surface-raised);
   cursor: crosshair;
   // A finger on the frame paints instead of scrolling the page.
@@ -221,30 +327,48 @@ $seam-width: 1px;
   }
 }
 
-// --- The panel ------------------------------------------------------------
+// --- Inspector --------------------------------------------------------------
 
-.grid-paint-panel {
-  flex: 1 1 $panel-width;
+// Undo on the left; on the right the site's sound and theme settings,
+// which the header held. Their glyphs, not their boxes, meet the panel's
+// top and side edges.
+.grid-paint-settings {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-  min-width: 0;
+  align-items: center;
+  gap: var(--space-1);
+  margin-block-start: calc((#{$icon-size} - var(--icon-button-size)) / 2);
+  margin-inline: calc((#{$icon-size} - var(--icon-button-size)) / 2);
 }
 
-.grid-paint-group {
+// Undo's tap target reaches past its circle; in the row it takes the
+// circle's room, as the settings do, and pushes them to the far end.
+.grid-paint-undo {
+  margin-block: calc((var(--icon-button-size) - var(--tap-target)) / 2);
+  margin-inline: calc((var(--icon-button-size) - var(--tap-target)) / 2) auto;
+}
+
+.grid-paint-section {
   display: flex;
   flex-direction: column;
+  gap: var(--space-4);
+}
+
+// A section's title with a control of its own at the other end, its glyph
+// on the panel's edge.
+.grid-paint-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: var(--space-2);
-  min-inline-size: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
+  margin-block: calc((#{$icon-size} - var(--icon-button-size)) / 2);
+  margin-inline-end: calc((#{$icon-size} - var(--icon-button-size)) / 2);
 }
 
-// A fieldset's legend sits outside its flex layout, so it spaces itself.
+// Section titles at body size: set apart by weight and color.
 .grid-paint-legend {
-  margin-bottom: var(--space-2);
-  padding: 0;
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+  letter-spacing: var(--tracking-body);
   font-weight: 500;
   color: var(--ink-heading);
 }
@@ -336,29 +460,25 @@ $seam-width: 1px;
   }
 }
 
-// A slider and the name over it. The name is for the eye; the slider
-// carries its own accessible name.
-.grid-paint-field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-// A field's name, with a control of its own at the other end.
-.grid-paint-field-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
-.grid-paint-caption {
-  font-weight: 500;
-  color: var(--ink-muted);
-}
-
+// The way out of the panel stays in reach: pinned to its foot while the
+// sections scroll behind.
 .grid-paint-actions {
+  position: sticky;
+  bottom: calc(-1 * var(--space-4));
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+  margin: auto calc(-1 * var(--space-4)) calc(-1 * var(--space-4));
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border-top: 1px solid var(--line-subtle);
+  background: var(--surface-raised);
+
+  // Clear takes a row; Download the next, edge to edge.
+  > .tactile-button {
+    flex: 1 1 0;
+  }
+
+  > .grid-paint-download {
+    flex-basis: 100%;
+  }
 }

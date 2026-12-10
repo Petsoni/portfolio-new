@@ -4,7 +4,11 @@ import React, { useEffect, useId, useMemo, useReducer, useRef, useState } from "
 import { Download, Plus, RotateCw, Trash2, Undo2 } from "lucide-react";
 import { useReducedMotion } from "motion/react";
 import { Button, IconButton } from "./Button";
-import ShowcaseStage from "./ShowcaseStage";
+import BackLink from "@/app/components/BackLink";
+import SoundToggle from "@/app/components/SoundToggle";
+import ThemeToggle from "@/app/components/ThemeToggle";
+import { playgroundItems } from "@/lib/playground";
+import { sourceUrl } from "@/lib/profile";
 import Slider from "./Slider";
 import VariantSwitcher from "./VariantSwitcher";
 import {
@@ -121,6 +125,9 @@ type SwatchId = (typeof SWATCHES)[number]["id"] | "custom";
 type Palette = Record<SwatchId, string>;
 
 const paintToken = (id: SwatchId) => `--paint-${id}`;
+
+const item = playgroundItems.find((entry) => entry.id === "grid-paint")!;
+const source = sourceUrl("app/components/playground/GridPaint.tsx");
 
 /**
  * The swatch tokens as #rrggbb: what a cell is painted with, what the PNG
@@ -564,6 +571,7 @@ function GridPaint() {
     last: Point;
   } | null>(null);
   const hintId = useId();
+  const titleId = useId();
   const swatchName = useId();
   // A melted clearing's shapes and bands are referenced by id; React's ids
   // carry characters a url(#…) reference would have to escape.
@@ -1050,239 +1058,310 @@ function GridPaint() {
   );
 
   return (
-    <ShowcaseStage align="center">
-      <div className="grid-paint" onKeyDown={onKeyDown}>
-        <div
-          ref={frameRef}
-          className="grid-paint-frame"
-          role="application"
-          aria-label="Paint frame"
-          aria-describedby={hintId}
-          tabIndex={0}
-          data-tool={tool}
-          data-relief={relief.shown || undefined}
-          onFocus={(event) =>
-            setKeyboardFocus(event.currentTarget.matches(":focus-visible"))
-          }
-          onBlur={() => setKeyboardFocus(false)}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={endStroke}
-          onPointerCancel={endStroke}
-          onLostPointerCapture={endStroke}
-          onPointerLeave={() => setHover(null)}
-          onContextMenu={(event) => event.preventDefault()}
-          onKeyDown={onFrameKeyDown}
-        >
-          <svg
-            ref={svgRef}
-            viewBox={`0 0 ${FRAME} ${FRAME}`}
-            aria-hidden="true"
-            focusable="false"
-          >
-            {melted && lines}
-            <g>{jointLayers.fillets}</g>
-            <g>{jointLayers.fills}</g>
-            {cells}
-            {!melted && lines}
-            {evaporating}
-            {meltedPreview ? (
-              <path
-                className="grid-paint-preview"
-                d={meltedPreview}
-                fill={paint ?? undefined}
-              />
-            ) : (
-              hovered && (
-                <polygon
-                  className="grid-paint-preview"
-                  points={hovered.svgPoints}
-                  fill={paint ?? undefined}
-                />
-              )
-            )}
-            <polygon
-              className="grid-paint-cursor"
-              points={tiling.cell(cursorKey)!.svgPoints}
-            />
-          </svg>
-          <canvas
-            ref={relief.canvasRef}
-            className="grid-paint-relief"
-            aria-hidden="true"
-          />
-        </div>
-        <p id={hintId} className="sr-only">
-          Drag to paint; drag with the right button to erase. With the
-          keyboard, the arrow keys move the cursor, Space or Enter paints the
-          cell under it, Shift with an arrow paints as it moves, and Command
-          or Control Z undoes.
+    <div className="grid-paint" onKeyDown={onKeyDown}>
+      {/* --- About: what the board is. --- */}
+      <aside
+        className="grid-paint-panel enter"
+        style={{ "--i": 1 } as React.CSSProperties}
+        aria-labelledby={titleId}
+      >
+        <header className="grid-paint-heading">
+          <BackLink href="/#playground" />
+          <h1 id={titleId} className="grid-paint-title">
+            {item.name}
+          </h1>
+          <p className="grid-paint-subtitle">{item.meta}</p>
+        </header>
+        <p className="grid-paint-about">
+          A paint frame on a grid. Drag across it and every cell you cross
+          fills with color. Pick the cell shape and density, or mix your own
+          color; switch grids mid-picture and the painting moves into the new
+          cells. Melt joins each color&rsquo;s cells into one soft shape, and
+          Relief raises the colors into a landscape you can turn.
         </p>
+        {source && (
+          <p className="grid-paint-source">
+            <a href={source} target="_blank" rel="noreferrer" data-sound="swoosh">
+              View source
+            </a>
+          </p>
+        )}
+      </aside>
 
-        <div className="grid-paint-panel">
-          <fieldset className="grid-paint-group">
-            <legend className="grid-paint-legend">Grid</legend>
-            <VariantSwitcher
-              label="Cell shape"
-              options={SHAPE_OPTIONS}
-              sound="none"
-              value={state.grid.shape}
-              onChange={(shape) => changeGrid({ ...state.grid, shape })}
-            />
-            <VariantSwitcher
-              label="Density"
-              options={DENSITY_OPTIONS}
-              sound="none"
-              value={state.grid.density}
-              onChange={(density) => changeGrid({ ...state.grid, density })}
-            />
-            <div className="grid-paint-field">
-              <span className="grid-paint-caption" aria-hidden="true">
-                Melt
-              </span>
-              <Slider
-                label="Melt"
-                value={melt * 100}
-                onChange={(percent) => {
-                  const next = Math.round(percent) / 100;
-                  const tenth = meltStep(next);
-                  if (tenth !== meltTenth.current) playMelt(tenth);
-                  meltTenth.current = tenth;
-                  setMelt(next);
-                }}
-                celebrate={false}
-                readout="end"
-              />
-            </div>
-            <div className="grid-paint-field">
-              <div className="grid-paint-field-head">
-                <span className="grid-paint-caption" aria-hidden="true">
-                  Relief
-                </span>
-                <IconButton
-                  variant="ghost"
-                  icon={RotateCw}
-                  aria-label="Turn the board"
-                  disabled={!relief.relief}
-                  data-sound="none"
-                  onClick={() => {
-                    playTurn();
-                    relief.turn();
-                  }}
+      {/* --- The board. --- */}
+      <div className="grid-paint-workspace">
+        <div className="grid-paint-stage">
+            <div
+              ref={frameRef}
+              className="grid-paint-frame enter"
+              style={{ "--i": 2 } as React.CSSProperties}
+              role="application"
+              aria-label="Paint frame"
+              aria-describedby={hintId}
+              tabIndex={0}
+              data-tool={tool}
+              data-relief={relief.shown || undefined}
+              onFocus={(event) =>
+                setKeyboardFocus(event.currentTarget.matches(":focus-visible"))
+              }
+              onBlur={() => setKeyboardFocus(false)}
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={endStroke}
+              onPointerCancel={endStroke}
+              onLostPointerCapture={endStroke}
+              onPointerLeave={() => setHover(null)}
+              onContextMenu={(event) => event.preventDefault()}
+              onKeyDown={onFrameKeyDown}
+            >
+              <svg
+                ref={svgRef}
+                viewBox={`0 0 ${FRAME} ${FRAME}`}
+                aria-hidden="true"
+                focusable="false"
+              >
+                {melted && lines}
+                <g>{jointLayers.fillets}</g>
+                <g>{jointLayers.fills}</g>
+                {cells}
+                {!melted && lines}
+                {evaporating}
+                {meltedPreview ? (
+                  <path
+                    className="grid-paint-preview"
+                    d={meltedPreview}
+                    fill={paint ?? undefined}
+                  />
+                ) : (
+                  hovered && (
+                    <polygon
+                      className="grid-paint-preview"
+                      points={hovered.svgPoints}
+                      fill={paint ?? undefined}
+                    />
+                  )
+                )}
+                <polygon
+                  className="grid-paint-cursor"
+                  points={tiling.cell(cursorKey)!.svgPoints}
                 />
-              </div>
-              <Slider
-                label="Relief"
-                value={relief.relief * 100}
-                onChange={(percent) => {
-                  const next = Math.round(percent) / 100;
-                  const tenth = reliefStep(next);
-                  if (tenth !== reliefTenth.current) playRelief(tenth);
-                  reliefTenth.current = tenth;
-                  relief.setRelief(next);
-                }}
-                celebrate={false}
-                readout="end"
+              </svg>
+              <canvas
+                ref={relief.canvasRef}
+                className="grid-paint-relief"
+                aria-hidden="true"
               />
             </div>
-          </fieldset>
+        </div>
+      </div>
 
-          <fieldset className="grid-paint-group">
-            <legend className="grid-paint-legend">Paint</legend>
-            <VariantSwitcher
-              label="Tool"
-              options={TOOL_OPTIONS}
-              sound="none"
-              value={tool}
-              onChange={(next) => {
-                playTool(next, voice);
-                setTool(next);
+      {/* --- Inspector: everything that acts on the board. --- */}
+      <aside
+        className="grid-paint-panel grid-paint-inspector enter"
+        style={{ "--i": 3 } as React.CSSProperties}
+        aria-label="Grid Paint settings"
+      >
+        <div className="grid-paint-settings">
+          <IconButton
+            variant="ghost"
+            icon={Undo2}
+            aria-label="Undo"
+            className="grid-paint-undo"
+            disabled={!state.history.length}
+            data-sound="none"
+            onClick={onUndo}
+          />
+          <SoundToggle />
+          <ThemeToggle />
+        </div>
+
+        <Section title="Grid">
+          <VariantSwitcher
+            label="Cell shape"
+            options={SHAPE_OPTIONS}
+            sound="none"
+            value={state.grid.shape}
+            onChange={(shape) => changeGrid({ ...state.grid, shape })}
+          />
+          <VariantSwitcher
+            label="Density"
+            options={DENSITY_OPTIONS}
+            sound="none"
+            value={state.grid.density}
+            onChange={(density) => changeGrid({ ...state.grid, density })}
+          />
+        </Section>
+
+        <Section title="Paint">
+          <VariantSwitcher
+            label="Tool"
+            options={TOOL_OPTIONS}
+            sound="none"
+            value={tool}
+            onChange={(next) => {
+              playTool(next, voice);
+              setTool(next);
+            }}
+          />
+        <fieldset className="grid-paint-swatches">
+          <legend className="sr-only">Color</legend>
+          {SWATCHES.map(({ id, label }) => (
+            <label key={id} className="grid-paint-swatch">
+              <input
+                type="radio"
+                name={swatchName}
+                value={id}
+                checked={swatch === id}
+                onChange={() => pick(id)}
+                className="grid-paint-swatch-input"
+              />
+              <span
+                className="grid-paint-swatch-dot"
+                style={{ background: `var(${paintToken(id)})` }}
+              />
+              <span className="sr-only">{label}</span>
+            </label>
+          ))}
+          <label
+            className="grid-paint-swatch"
+            data-selected={swatch === "custom" || undefined}
+          >
+            <input
+              ref={customRef}
+              type="color"
+              className="grid-paint-swatch-input"
+              onClick={() => pick("custom")}
+              onChange={(event) => {
+                setCustomColor(event.target.value);
+                pick("custom");
               }}
             />
-            <fieldset className="grid-paint-swatches">
-              <legend className="sr-only">Color</legend>
-              {SWATCHES.map(({ id, label }) => (
-                <label key={id} className="grid-paint-swatch">
-                  <input
-                    type="radio"
-                    name={swatchName}
-                    value={id}
-                    checked={swatch === id}
-                    onChange={() => pick(id)}
-                    className="grid-paint-swatch-input"
-                  />
-                  <span
-                    className="grid-paint-swatch-dot"
-                    style={{ background: `var(${paintToken(id)})` }}
-                  />
-                  <span className="sr-only">{label}</span>
-                </label>
-              ))}
-              <label
-                className="grid-paint-swatch"
-                data-selected={swatch === "custom" || undefined}
-              >
-                <input
-                  ref={customRef}
-                  type="color"
-                  className="grid-paint-swatch-input"
-                  onClick={() => pick("custom")}
-                  onChange={(event) => {
-                    setCustomColor(event.target.value);
-                    pick("custom");
-                  }}
-                />
-                <span
-                  className="grid-paint-swatch-dot"
-                  style={{
-                    background: customColor ?? `var(${paintToken("custom")})`,
-                  }}
-                >
-                  <span className="grid-paint-swatch-badge">
-                    <Plus aria-hidden="true" />
-                  </span>
-                </span>
-                <span className="sr-only">Custom color</span>
-              </label>
-            </fieldset>
-          </fieldset>
+            <span
+              className="grid-paint-swatch-dot"
+              style={{
+                background: customColor ?? `var(${paintToken("custom")})`,
+              }}
+            >
+              <span className="grid-paint-swatch-badge">
+                <Plus aria-hidden="true" />
+              </span>
+            </span>
+            <span className="sr-only">Custom color</span>
+          </label>
+        </fieldset>
+        </Section>
 
-          <div className="grid-paint-actions">
-            <Button
+        <Section title="Melt">
+          <Slider
+            label="Melt"
+            value={melt * 100}
+            onChange={(percent) => {
+              const next = Math.round(percent) / 100;
+              const tenth = meltStep(next);
+              if (tenth !== meltTenth.current) playMelt(tenth);
+              meltTenth.current = tenth;
+              setMelt(next);
+            }}
+            celebrate={false}
+            readout="end"
+          />
+        </Section>
+
+        <Section
+          title="Relief"
+          action={
+            <IconButton
               variant="ghost"
-              icon={Undo2}
-              disabled={!state.history.length}
+              icon={RotateCw}
+              aria-label="Turn the board"
+              disabled={!relief.relief}
               data-sound="none"
-              onClick={onUndo}
-            >
-              Undo
-            </Button>
-            <Button
-              variant="ghost"
-              icon={Trash2}
-              disabled={empty}
-              data-sound="none"
-              onClick={onClear}
-            >
-              Clear
-            </Button>
-            <Button
-              variant="outline"
-              icon={Download}
-              disabled={empty}
-              data-sound="none"
-              onClick={onDownload}
-            >
-              Download PNG
-            </Button>
-          </div>
+              onClick={() => {
+                playTurn();
+                relief.turn();
+              }}
+            />
+          }
+        >
+          <Slider
+            label="Relief"
+            value={relief.relief * 100}
+            onChange={(percent) => {
+              const next = Math.round(percent) / 100;
+              const tenth = reliefStep(next);
+              if (tenth !== reliefTenth.current) playRelief(tenth);
+              reliefTenth.current = tenth;
+              relief.setRelief(next);
+            }}
+            celebrate={false}
+            readout="end"
+          />
+        </Section>
+
+        <div className="grid-paint-actions">
+          <Button
+            variant="ghost"
+            icon={Trash2}
+            disabled={empty}
+            data-sound="none"
+            onClick={onClear}
+          >
+            Clear
+          </Button>
+          <Button
+            variant="solid"
+            icon={Download}
+            className="grid-paint-download"
+            disabled={empty}
+            data-sound="none"
+            onClick={onDownload}
+          >
+            Download PNG
+          </Button>
         </div>
+      </aside>
 
-        <p role="status" className="sr-only">
-          {announcement}
-        </p>
-      </div>
-    </ShowcaseStage>
+      <p id={hintId} className="sr-only">
+        Drag to paint; drag with the right button to erase. With the
+        keyboard, the arrow keys move the cursor, Space or Enter paints the
+        cell under it, Shift with an arrow paints as it moves, and Command
+        or Control Z undoes.
+      </p>
+      <p role="status" className="sr-only">
+        {announcement}
+      </p>
+    </div>
+  );
+}
+
+/** A titled group of the inspector, with room for a control by its title. */
+function Section({
+  title,
+  action,
+  children,
+}: {
+  title: string;
+  action?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  const id = useId();
+  const heading = (
+    <h2 id={id} className="grid-paint-legend">
+      {title}
+    </h2>
+  );
+  return (
+    <section className="grid-paint-section" aria-labelledby={id}>
+      {action ? (
+        <div className="grid-paint-section-head">
+          {heading}
+          {action}
+        </div>
+      ) : (
+        heading
+      )}
+      {children}
+    </section>
   );
 }
 
