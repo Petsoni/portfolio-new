@@ -11,7 +11,18 @@
 // rises above the block beside it.
 // ---------------------------------------------------------------------------
 
-import { FRAME, inFrame, type Cell, type Painting, type Point, type Tiling } from "./grid-geometry";
+import {
+  FRAME,
+  inFrame,
+  paintedVertices,
+  runsAt,
+  vertexId,
+  type Cell,
+  type Painting,
+  type Point,
+  type Run,
+  type Tiling,
+} from "./grid-geometry";
 
 /** How the board is seen: turned about its centre, tipped and raised. */
 export interface View {
@@ -154,9 +165,187 @@ export function colorHeights(painting: Painting, order: string[]): Map<string, n
   return new Map(used.map((color, index) => [color, (TALLEST * (index + 1)) / used.length]));
 }
 
+// --- Melted parts -----------------------------------------------------------
+
+/** What lies across one segment of a part's outline. */
+type Edge =
+  /** A melted bend: a wall down to the board. */
+  | { kind: "arc" }
+  /** Along a cell's side: a wall down to whatever stands beside. */
+  | { kind: "side"; neighbour: string | null }
+  /** Where a fillet meets its cells: no wall. */
+  | { kind: "attached" };
+
+/**
+ * A raised piece of the picture: a painted cell's top, melted as the flat
+ * picture is, or a fillet over the empty corner an inner bend fills in.
+ */
+export interface Part {
+  /** The board cell it stands over, for the order it draws in. */
+  over: string;
+  /** The painted cell whose height it stands at. */
+  owner: string;
+  color: string;
+  /** Its outline on the board, clockwise; edge i runs from point i on. */
+  points: Point[];
+  edges: Edge[];
+}
+
+// A melted bend, in this many straight steps.
+const ARC_STEPS = 8;
+// Below this, in radians, corners add up to a straight line.
+const FLAT = 1e-6;
+
+const unit = ([x, y]: Point): Point => {
+  const length = Math.hypot(x, y);
+  return [x / length, y / length];
+};
+const along = (vertex: Point, side: Point, reach: number): Point => [
+  vertex[0] + side[0] * reach,
+  vertex[1] + side[1] * reach,
+];
+
+/**
+ * The arc that melts a bend: tangent to two sides `reach` from the vertex,
+ * from `a`'s side to `b`'s, its centre on the bisector of an `angle` wide.
+ * Only `share` of it, from the start or (negative) the end.
+ */
+function bend(vertex: Point, a: Point, b: Point, angle: number, reach: number, share = 1) {
+  const bisector = unit([a[0] + b[0], a[1] + b[1]]);
+  const center = along(vertex, bisector, reach / Math.cos(angle / 2));
+  const start = along(vertex, a, reach);
+  const end = along(vertex, b, reach);
+  const from = Math.atan2(start[1] - center[1], start[0] - center[0]);
+  let sweep = Math.atan2(end[1] - center[1], end[0] - center[0]) - from;
+  if (sweep > Math.PI) sweep -= 2 * Math.PI;
+  if (sweep < -Math.PI) sweep += 2 * Math.PI;
+  const radius = Math.hypot(start[0] - center[0], start[1] - center[1]);
+  const first = share < 0 ? 1 + share : 0;
+  const last = share < 0 ? 1 : share;
+  const points: Point[] = [];
+  for (let step = 0; step <= ARC_STEPS; step++) {
+    const angleAt = from + sweep * (first + ((last - first) * step) / ARC_STEPS);
+    points.push([center[0] + radius * Math.cos(angleAt), center[1] + radius * Math.sin(angleAt)]);
+  }
+  return points;
+}
+
+function clockwise(points: Point[]) {
+  let area = 0;
+  points.forEach(([x, y], index) => {
+    const [nx, ny] = points[(index + 1) % points.length];
+    area += x * ny - nx * y;
+  });
+  return area > 0;
+}
+
+/**
+ * The picture's parts, melted `melt` of the way. Each painted cell's top is
+ * its own outline with each corner as the melted picture has it: rounded
+ * where the cell stands alone there, sharp where cells of its colour meet
+ * (rounded across the pair, for two triangles at an outer bend). Where an
+ * inner bend's empty corner lies over an unpainted cell, a fillet fills it.
+ * Together they are the melted shape, standing at its colour's height.
+ */
+export function partsOf(tiling: Tiling, painting: Painting, melt: number): Part[] {
+  const board = boardOf(tiling);
+  const reach = (melt * tiling.side) / 2;
+  const runsCache = new Map<string, Run[]>();
+  const runs = (id: string) => {
+    let found = runsCache.get(id);
+    if (!found) runsCache.set(id, (found = runsAt(tiling, painting, id)));
+    return found;
+  };
+
+  const parts: Part[] = [];
+  for (const [key, color] of Object.entries(painting)) {
+    const block = board.get(key);
+    if (!block) continue;
+    const corners = block.cell.points;
+    const points: Point[] = [];
+    const edges: Edge[] = [];
+    corners.forEach((vertex, index) => {
+      const run = reach
+        ? runs(vertexId(vertex)).find(
+            (r) => r.color === color && r.corners.some((c) => c.key === key),
+          )
+        : undefined;
+      const own = run?.corners.find((c) => c.key === key);
+      let shape: Point[] = [vertex];
+      if (run && own && run.corners.length === 1) {
+        shape = bend(vertex, own.sides[0], own.sides[1], own.angle, reach);
+      } else if (run && own && run.open.length === 2 && run.angle < Math.PI - FLAT) {
+        // Two cells at an outer bend share one rounded corner: this cell
+        // takes its half, from its open side to the side they share.
+        const [first, second] = run.open.map((end) => {
+          const holder = run.corners.find((c) => c.ends.includes(end))!;
+          return holder.sides[holder.ends.indexOf(end)];
+        });
+        const ownOpen = run.open.find((end) => own.ends.includes(end));
+        const opensBefore = ownOpen === own.ends[0];
+        const [a, b] = ownOpen === run.open[0] ? [first, second] : [second, first];
+        shape = opensBefore
+          ? bend(vertex, a, b, run.angle, reach, 0.5)
+          : bend(vertex, b, a, run.angle, reach, -0.5);
+      }
+      shape.forEach((point, step) => {
+        points.push(point);
+        edges.push(
+          step < shape.length - 1
+            ? { kind: "arc" }
+            : { kind: "side", neighbour: block.sides[index].neighbour },
+        );
+      });
+    });
+    parts.push({ over: key, owner: key, color, points, edges });
+  }
+
+  if (!reach) return parts;
+  for (const id of paintedVertices(tiling, painting)) {
+    const around = tiling.around.get(id) ?? [];
+    // A vertex on the frame's edge, with cells missing round it, has no
+    // whole corner to fill.
+    const turn = around.reduce((sum, { key, corner }) => {
+      const p = tiling.cell(key)!.points;
+      const v = p[corner];
+      const a = unit([p.at(corner - 1)![0] - v[0], p.at(corner - 1)![1] - v[1]]);
+      const b = unit([p[(corner + 1) % p.length][0] - v[0], p[(corner + 1) % p.length][1] - v[1]]);
+      return sum + Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1])));
+    }, 0);
+    if (Math.abs(turn - 2 * Math.PI) > 1e-3) continue;
+    for (const run of runs(id)) {
+      if (run.open.length !== 2 || run.angle <= Math.PI + FLAT) continue;
+      const inRun = new Set(run.corners.map(({ key }) => key));
+      const gap = around.filter(({ key }) => !inRun.has(key)).map(({ key }) => key);
+      // Only into empty board: a fillet never paints over another colour.
+      if (!gap.length || gap.some((key) => painting[key] || !board.has(key))) continue;
+      const [a, b] = run.open.map((end) => {
+        const holder = run.corners.find((c) => c.ends.includes(end))!;
+        return holder.sides[holder.ends.indexOf(end)];
+      });
+      const arc = bend(run.vertex, a, b, 2 * Math.PI - run.angle, reach);
+      let points: Point[] = [run.vertex, ...arc];
+      let edges: Edge[] = [
+        { kind: "attached" },
+        ...arc.slice(1).map((): Edge => ({ kind: "arc" })),
+        { kind: "attached" },
+      ];
+      if (!clockwise(points)) {
+        points = [...points].reverse();
+        // Reversed, each edge runs the other way: edge i now spans what
+        // edge n - 2 - i did, and the closing edge stays the closing one.
+        edges = [...edges.slice(0, -1).reverse(), edges.at(-1)!];
+      }
+      parts.push({ over: gap[0], owner: run.corners[0].key, color: run.color, points, edges });
+    }
+  }
+  return parts;
+}
+
 // --- The scene --------------------------------------------------------------
 
 export interface Piece {
+  /** The cell a pointer over it means: the one it stands over. */
   key: string;
   color: string;
   /** Walls first, then the top, all in frame units. */
@@ -178,112 +367,72 @@ export interface Scene {
 // squarely they face the light, which comes from the left.
 const LIGHT_BASE = 0.66;
 const LIGHT_SWING = 0.16;
-// A melted block's corner arcs, in this many straight steps each.
-const ARC_STEPS = 6;
 
 /**
- * A cell's footprint with its corners melted `reach` along its sides, as
- * points: the lone shape `meltedCell` draws, for walls to rise from.
- */
-function footprint(cell: Cell, reach: number): Point[] {
-  if (!reach) return cell.points;
-  const points: Point[] = [];
-  const count = cell.points.length;
-  cell.points.forEach((vertex, index) => {
-    const before = cell.points[(index + count - 1) % count];
-    const after = cell.points[(index + 1) % count];
-    const unit = ([x, y]: Point): Point => {
-      const length = Math.hypot(x, y);
-      return [x / length, y / length];
-    };
-    const a = unit([before[0] - vertex[0], before[1] - vertex[1]]);
-    const b = unit([after[0] - vertex[0], after[1] - vertex[1]]);
-    const angle = Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1])));
-    const bisector = unit([a[0] + b[0], a[1] + b[1]]);
-    const distance = reach / Math.cos(angle / 2);
-    const center: Point = [vertex[0] + bisector[0] * distance, vertex[1] + bisector[1] * distance];
-    const start: Point = [vertex[0] + a[0] * reach - center[0], vertex[1] + a[1] * reach - center[1]];
-    const end: Point = [vertex[0] + b[0] * reach - center[0], vertex[1] + b[1] * reach - center[1]];
-    const from = Math.atan2(start[1], start[0]);
-    let sweep = Math.atan2(end[1], end[0]) - from;
-    if (sweep > Math.PI) sweep -= 2 * Math.PI;
-    if (sweep < -Math.PI) sweep += 2 * Math.PI;
-    const radius = Math.hypot(...start);
-    for (let step = 0; step <= ARC_STEPS; step++) {
-      const angleAt = from + (sweep * step) / ARC_STEPS;
-      points.push([center[0] + radius * Math.cos(angleAt), center[1] + radius * Math.sin(angleAt)]);
-    }
-  });
-  return points;
-}
-
-/**
- * The scene for a picture and a view. `heightOf` says how high a painted
- * cell stands now (its colour's height, partway while it rises), `melt`
- * softens each block's corners as it softens the flat cells.
+ * The scene for a picture's parts and a view. `heightOf` says how high a
+ * painted cell stands now (its colour's height, partway while it rises).
  */
 export function sceneOf(
   tiling: Tiling,
   painting: Painting,
+  parts: Part[],
   heightOf: (key: string) => number,
-  melt: number,
   view: View,
   tallest: number,
 ): Scene {
   const board = boardOf(tiling);
   const projection = projectionOf(view, tallest);
   const { at, depth, turned } = projection;
-  const reach = (melt * tiling.side) / 2;
-  const project = (points: Point[], z: number) => points.map((point) => at(point, z));
+  const standing = (key: string) => Math.max(0, heightOf(key));
 
   const pieces: (Piece & { depth: number; height: number })[] = [];
-  for (const [key, color] of Object.entries(painting)) {
-    const block = board.get(key);
+  for (const { over, owner, color, points, edges } of parts) {
+    const block = board.get(over);
     if (!block) continue;
-    const height = Math.max(0, heightOf(key));
-    const shape = footprint(block.cell, reach);
+    const height = standing(owner);
     const walls: Piece["walls"] = [];
     if (height > 0) {
-      // Melted, blocks stand apart and every wall facing the viewer shows;
-      // sharp, a wall rises only from the top of the block beside it.
-      const sides: { from: Point; to: Point; base: number }[] = reach
-        ? shape.map((from, index) => ({ from, to: shape[(index + 1) % shape.length], base: 0 }))
-        : block.sides.map(({ from, to, neighbour }) => ({
-            from,
-            to,
-            base: neighbour && painting[neighbour] ? Math.max(0, heightOf(neighbour)) : 0,
-          }));
-      for (const { from, to, base } of sides) {
-        if (base >= height) continue;
+      points.forEach((from, index) => {
+        const edge = edges[index];
+        if (edge.kind === "attached") return;
+        const to = points[(index + 1) % points.length];
+        // A wall rises from the top of what stands beside it, or the board.
+        const base =
+          edge.kind === "side" && edge.neighbour && painting[edge.neighbour]
+            ? standing(edge.neighbour)
+            : 0;
+        if (base >= height) return;
         const length = Math.hypot(to[0] - from[0], to[1] - from[1]);
-        if (!length) continue;
+        if (!length) return;
         const [nx, ny] = turned([(to[1] - from[1]) / length, (from[0] - to[0]) / length]);
-        if (ny <= 0) continue;
+        if (ny <= 0) return;
         walls.push({
           points: [at(from, base), at(to, base), at(to, height), at(from, height)],
           light: LIGHT_BASE - LIGHT_SWING * nx,
         });
-      }
+      });
     }
     pieces.push({
-      key,
+      key: over,
       color,
       walls,
-      top: project(shape, height),
+      top: points.map((point) => at(point, height)),
       depth: depth(block.cell.center),
       height,
     });
   }
+  // Back to front, cell by cell; within a cell, low to high.
   pieces.sort((a, b) => a.depth - b.depth || a.height - b.height);
 
   return {
     projection,
     pieces,
-    grid: [...board.values()].map(({ cell }) => project(cell.points, 0)),
+    grid: [...board.values()].map(({ cell }) => cell.points.map((point) => at(point, 0))),
     outline: (key) => {
       const block = board.get(key);
       if (!block) return null;
-      return project(block.cell.points, painting[key] ? Math.max(0, heightOf(key)) : 0);
+      const height = painting[key] ? standing(key) : 0;
+      return block.cell.points.map((point) => at(point, height));
     },
   };
 }

@@ -67,7 +67,7 @@ export function inFrame(x: number, y: number) {
 const round = (value: number) => Math.round(value * 10) / 10;
 
 /** A vertex's name: rounded, the same from every cell that has it. */
-const vertexId = ([x, y]: Point) => `${round(x)},${round(y)}`;
+export const vertexId = ([x, y]: Point) => `${round(x)},${round(y)}`;
 
 interface Candidate {
   key: string;
@@ -453,7 +453,7 @@ const turn = (from: Point, to: Point) =>
   Math.atan2(cross(from, to), dot(from, to));
 
 /** One side of a cell, in the direction the cell lists it. */
-interface Run {
+interface Stretch {
   id: string;
   from: Point;
   to: Point;
@@ -466,7 +466,7 @@ interface Run {
  * cancels; the sides left are the outline.
  */
 export function outlineOf(tiling: Tiling, keys: Iterable<string>): Point[][] {
-  const runs = new Map<string, Run>();
+  const runs = new Map<string, Stretch>();
   // Each cell once: a second pass would bring back the sides it cancelled.
   for (const key of new Set(keys)) {
     const points = tiling.cell(key)?.points;
@@ -479,7 +479,7 @@ export function outlineOf(tiling: Tiling, keys: Iterable<string>): Point[][] {
     });
   }
 
-  const leaving = new Map<string, Run[]>();
+  const leaving = new Map<string, Stretch[]>();
   for (const run of runs.values()) {
     const at = vertexId(run.from);
     const list = leaving.get(at);
@@ -492,7 +492,7 @@ export function outlineOf(tiling: Tiling, keys: Iterable<string>): Point[][] {
   for (const first of runs.values()) {
     if (used.has(first.id)) continue;
     const loop: Point[] = [];
-    let run: Run | undefined = first;
+    let run: Stretch | undefined = first;
     while (run) {
       used.add(run.id);
       loop.push(run.from);
@@ -500,7 +500,7 @@ export function outlineOf(tiling: Tiling, keys: Iterable<string>): Point[][] {
       // the one turning hardest back into this cell keeps the two apart,
       // instead of one figure of eight that rounding would turn inside out.
       const heading = minus(run.to, run.from);
-      let next: Run | undefined;
+      let next: Stretch | undefined;
       let sharpest = -Infinity;
       for (const option of leaving.get(vertexId(run.to)) ?? []) {
         if (used.has(option.id) && option !== first) continue;
@@ -613,7 +613,7 @@ function cornerCenter(vertex: Point, a: Point, b: Point, angle: number, reach: n
 }
 
 /** One cell's corner at a vertex: its sides there, and its angle. */
-interface CornerAt {
+export interface RunCorner {
   key: string;
   /** The far ends of its two sides, by vertex name, and the sides as units. */
   ends: [string, string];
@@ -658,64 +658,100 @@ export function meltJoints(
   const reach = (melt * tiling.side) / 2;
   if (!reach) return [];
   const joints: Joint[] = [];
-  const vertices = new Set<string>();
-  for (const key of Object.keys(painting)) {
-    for (const point of tiling.cell(key)?.points ?? []) vertices.add(vertexId(point));
-  }
-
-  for (const id of vertices) {
-    const atVertex = tiling.around.get(id) ?? [];
-    const vertex = tiling.cell(atVertex[0].key)!.points[atVertex[0].corner];
-    // The painted corners here, by colour.
-    const byColor = new Map<string, CornerAt[]>();
-    for (const { key, corner } of atVertex) {
-      const color = painting[key];
-      if (!color) continue;
-      const points = tiling.cell(key)!.points;
-      const before = points.at(corner - 1)!;
-      const after = points[(corner + 1) % points.length];
-      const sides: [Point, Point] = [unit(minus(before, vertex)), unit(minus(after, vertex))];
-      const entry: CornerAt = {
-        key,
-        ends: [vertexId(before), vertexId(after)],
-        sides,
-        angle: Math.acos(Math.max(-1, Math.min(1, dot(...sides)))),
-      };
-      const list = byColor.get(color);
-      if (list) list.push(entry);
-      else byColor.set(color, [entry]);
-    }
-
-    for (const [color, corners] of byColor) {
-      // Runs: corners joined through the sides they share at this vertex.
-      const unvisited = new Set(corners);
-      while (unvisited.size) {
-        const run = [unvisited.values().next().value!];
-        unvisited.delete(run[0]);
-        for (let index = 0; index < run.length; index++) {
-          for (const other of [...unvisited]) {
-            if (other.ends.some((end) => run[index].ends.includes(end))) {
-              run.push(other);
-              unvisited.delete(other);
-            }
-          }
-        }
-        // A lone corner is melted by its cell's own shape already.
-        if (run.length < 2) continue;
-        const joint = jointOf(vertex, run, reach);
-        joints.push({
-          key: `${color}|${id}|${run.map(({ key }) => key).sort().join(" ")}`,
-          color,
-          ...joint,
-        });
-      }
+  for (const id of paintedVertices(tiling, painting)) {
+    for (const { color, vertex, corners } of runsAt(tiling, painting, id)) {
+      // A lone corner is melted by its cell's own shape already.
+      if (corners.length < 2) continue;
+      joints.push({
+        key: `${color}|${id}|${corners.map(({ key }) => key).sort().join(" ")}`,
+        color,
+        ...jointOf(vertex, corners, reach),
+      });
     }
   }
   return joints;
 }
 
+/** The names of the vertices of the painted cells. */
+export function paintedVertices(tiling: Tiling, painting: Painting): Set<string> {
+  const vertices = new Set<string>();
+  for (const key of Object.keys(painting)) {
+    for (const point of tiling.cell(key)?.points ?? []) vertices.add(vertexId(point));
+  }
+  return vertices;
+}
+
+/**
+ * Cells of one colour that meet at a vertex, joined through the sides they
+ * share there: their outline bends round the vertex as one.
+ */
+export interface Run {
+  color: string;
+  vertex: Point;
+  corners: RunCorner[];
+  /**
+   * The far ends of its two open sides, the ones it doesn't share: none
+   * when its cells go all the way round.
+   */
+  open: string[];
+  /** The corners' angles added up: under a half turn, an outer bend. */
+  angle: number;
+}
+
+/** The runs of painted cells at the vertex named `id`, every colour's. */
+export function runsAt(tiling: Tiling, painting: Painting, id: string): Run[] {
+  const atVertex = tiling.around.get(id) ?? [];
+  if (!atVertex.length) return [];
+  const vertex = tiling.cell(atVertex[0].key)!.points[atVertex[0].corner];
+  const byColor = new Map<string, RunCorner[]>();
+  for (const { key, corner } of atVertex) {
+    const color = painting[key];
+    if (!color) continue;
+    const points = tiling.cell(key)!.points;
+    const before = points.at(corner - 1)!;
+    const after = points[(corner + 1) % points.length];
+    const sides: [Point, Point] = [unit(minus(before, vertex)), unit(minus(after, vertex))];
+    const entry: RunCorner = {
+      key,
+      ends: [vertexId(before), vertexId(after)],
+      sides,
+      angle: Math.acos(Math.max(-1, Math.min(1, dot(...sides)))),
+    };
+    const list = byColor.get(color);
+    if (list) list.push(entry);
+    else byColor.set(color, [entry]);
+  }
+
+  const runs: Run[] = [];
+  for (const [color, corners] of byColor) {
+    const unvisited = new Set(corners);
+    while (unvisited.size) {
+      const run = [unvisited.values().next().value!];
+      unvisited.delete(run[0]);
+      for (let index = 0; index < run.length; index++) {
+        for (const other of [...unvisited]) {
+          if (other.ends.some((end) => run[index].ends.includes(end))) {
+            run.push(other);
+            unvisited.delete(other);
+          }
+        }
+      }
+      const count = new Map<string, number>();
+      for (const { ends } of run) for (const end of ends) count.set(end, (count.get(end) ?? 0) + 1);
+      runs.push({
+        color,
+        vertex,
+        corners: run,
+        open: [...count].filter(([, n]) => n === 1).map(([end]) => end),
+        angle: run.reduce((sum, c) => sum + c.angle, 0),
+      });
+    }
+  }
+  return runs;
+}
+
 /** The joint of a run of two or more corners of one colour at a vertex. */
-function jointOf(vertex: Point, run: CornerAt[], reach: number) {
+function jointOf(vertex: Point, run: RunCorner[], reach: number) {
   const at = (side: Point) => plus(vertex, times(side, reach));
   const count = new Map<string, number>();
   for (const { ends } of run) for (const end of ends) count.set(end, (count.get(end) ?? 0) + 1);
@@ -728,7 +764,7 @@ function jointOf(vertex: Point, run: CornerAt[], reach: number) {
     ? run.find(({ ends }) => ends.includes(open[0]))!
     : run[0];
   let entry = open.length ? open[0] : corner.ends[0];
-  const sideOf = (c: CornerAt, end: string) => c.sides[c.ends.indexOf(end)];
+  const sideOf = (c: RunCorner, end: string) => c.sides[c.ends.indexOf(end)];
   const firstSide = sideOf(corner, entry);
   const start = at(firstSide);
   let path = `M${round(start[0])} ${round(start[1])}`;
@@ -768,7 +804,7 @@ function jointOf(vertex: Point, run: CornerAt[], reach: number) {
 }
 
 /** The unit vector along the side two corners share. */
-function sideOfShared([a, b]: CornerAt[]): Point {
+function sideOfShared([a, b]: RunCorner[]): Point {
   const shared = a.ends.find((end) => b.ends.includes(end))!;
   return a.sides[a.ends.indexOf(shared)];
 }

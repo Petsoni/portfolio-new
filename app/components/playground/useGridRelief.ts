@@ -16,14 +16,31 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { animate, useMotionValue, useMotionValueEvent, useReducedMotion } from "motion/react";
 import { FRAME, type Painting, type Point, type Tiling } from "./grid-geometry";
-import { colorHeights, drawScene, pickCell, projectionOf, sceneOf, type Scene } from "./grid-relief";
+import {
+  colorHeights,
+  drawScene,
+  partsOf,
+  pickCell,
+  projectionOf,
+  sceneOf,
+  type Part,
+  type Scene,
+} from "./grid-relief";
 
 // The board starts turned this far, so its blocks show two sides, and the
 // Turn button turns it on by a step.
 const TURN_START = -Math.PI / 6;
 const TURN_STEP = Math.PI / 4;
-// The rise sweeps from the back of the board to the front: the backmost
-// blocks are up when the relief is this share short of full.
+// The board keeps the turn it was given at any relief, until it nears
+// flat: below this relief it turns back to the frame's own square, the
+// shortest way, so at 0 it meets the flat frame.
+const SQUARE_UP_BELOW = 0.12;
+const FULL_TURN = 2 * Math.PI;
+/** An angle as the same turn within half a turn of none. */
+const withinTurn = (angle: number) => angle - FULL_TURN * Math.round(angle / FULL_TURN);
+// While the relief rises, it sweeps from the back of the board to the
+// front: the frontmost blocks trail by this share of what is left to rise.
+// Settled, at any relief, every block stands at the same share.
 const STAGGER = 0.35;
 // Below this relief the flat frame shows instead of the canvas.
 const SHOWN_FROM = 0.001;
@@ -105,6 +122,7 @@ export function useGridRelief(input: ReliefInput) {
   const reliefNow = useMotionValue(0);
   const turnNow = useMotionValue(TURN_START);
   const turnTarget = useRef(TURN_START);
+  const reliefTarget = useRef(0);
   const latest = useRef(input);
   latest.current = input;
   const theme = useRef<Theme | null>(null);
@@ -116,15 +134,29 @@ export function useGridRelief(input: ReliefInput) {
     [input.painting, input.order],
   );
   const tallest = Math.max(0, ...heights.values());
+  // The picture's melted parts, for the scene to raise.
+  const parts = useMemo(
+    () => partsOf(input.tiling, input.painting, input.melt),
+    [input.tiling, input.painting, input.melt],
+  );
+  const partsRef = useRef(parts);
+  partsRef.current = parts;
 
   // Each painted cell's height, and the ones rising (or settling) to it.
   const targets = useRef(new Map<string, number>());
   const rises = useRef(new Map<string, { from: number; to: number; start: number }>());
   const sinking = useRef<{
     painting: Painting;
+    parts: Part[];
     targets: Map<string, number>;
     start: number;
   } | null>(null);
+
+  /** How the board is seen at relief `r`. */
+  const viewAt = (r: number) => ({
+    turn: withinTurn(turnNow.get()) * Math.min(1, Math.max(0, r / SQUARE_UP_BELOW)),
+    relief: r,
+  });
 
   const heightNow = (key: string, now: number) => {
     const rise = rises.current.get(key);
@@ -151,20 +183,22 @@ export function useGridRelief(input: ReliefInput) {
     const context = canvas?.getContext("2d");
     const colors = theme.current;
     if (!canvas || !context || !colors) return;
-    const { tiling, painting, melt, hover, paint, cursor, showCursor } = latest.current;
+    const { tiling, painting, hover, paint, cursor, showCursor } = latest.current;
     const now = performance.now();
     const r = reliefNow.get();
-    const view = { turn: turnNow.get() * Math.min(1, Math.max(0, r)), relief: r };
+    const view = viewAt(r);
     const top = Math.max(0, ...targets.current.values());
 
-    // How far up a block is in the rise: the back of the board first.
+    // How far up a block is: the relief, the front of the board trailing
+    // while it rises.
     const depth = projectionOf(view, top).depth;
+    const rising = reliefTarget.current - r;
     const raised = (key: string) => {
+      if (rising <= 0) return Math.max(0, r);
       const cell = tiling.cell(key);
       if (!cell) return 0;
       const rank = Math.min(1, Math.max(0, 0.5 + depth(cell.center) / FRAME));
-      const share = (Math.min(1, r) - STAGGER * rank) / (1 - STAGGER);
-      return Math.min(1, Math.max(0, share)) + Math.max(0, r - 1);
+      return Math.max(0, r - STAGGER * rank * rising);
     };
 
     const pxPerUnit = canvas.width / FRAME;
@@ -175,8 +209,8 @@ export function useGridRelief(input: ReliefInput) {
     const current = sceneOf(
       tiling,
       painting,
+      partsRef.current,
       (key) => heightNow(key, now) * raised(key),
-      melt,
       view,
       top,
     );
@@ -196,8 +230,8 @@ export function useGridRelief(input: ReliefInput) {
       const sunk = sceneOf(
         tiling,
         sink.painting,
+        sink.parts,
         (key) => (sink.targets.get(key) ?? 0) * raised(key) * (1 - progress(key)),
-        melt,
         view,
         top,
       );
@@ -328,14 +362,25 @@ export function useGridRelief(input: ReliefInput) {
     shown,
     setRelief: (next: number) => {
       setReliefTarget(next);
+      reliefTarget.current = next;
       if (reducedMotion) reliefNow.jump(next);
       else animate(reliefNow, next, spring());
     },
-    /** Turns the board on by a step. */
+    /**
+     * Turns the board on by a step. The turn stays within one revolution:
+     * past half a turn it is counted the other way round (a jump of a
+     * whole turn, which changes nothing on screen), so the board never
+     * winds up turns it would unwind later.
+     */
     turn: () => {
-      turnTarget.current += TURN_STEP;
-      if (reducedMotion) turnNow.jump(turnTarget.current);
-      else animate(turnNow, turnTarget.current, spring());
+      let target = turnTarget.current + TURN_STEP;
+      if (target > Math.PI) {
+        target -= FULL_TURN;
+        turnNow.jump(turnNow.get() - FULL_TURN);
+      }
+      turnTarget.current = target;
+      if (reducedMotion) turnNow.jump(target);
+      else animate(turnNow, target, spring());
     },
     /** Quarter turns the board is turned, for arrow keys to follow it. */
     quarterTurns: () => Math.round(turnTarget.current / (Math.PI / 2)),
@@ -360,7 +405,12 @@ export function useGridRelief(input: ReliefInput) {
     /** A cleared picture sinks back into the board (not with motion reduced). */
     sink: (painting: Painting) => {
       if (reducedMotion || !shown) return;
-      sinking.current = { painting, targets: new Map(targets.current), start: performance.now() };
+      sinking.current = {
+        painting,
+        parts: partsRef.current,
+        targets: new Map(targets.current),
+        start: performance.now(),
+      };
       requestDraw();
     },
     /** A picture brought back stops sinking. */
@@ -369,11 +419,18 @@ export function useGridRelief(input: ReliefInput) {
     },
     /** The relief at full height, drawn into a canvas of the frame's size. */
     drawExport: (context: CanvasRenderingContext2D, scale: number) => {
-      const { tiling, painting, melt } = latest.current;
+      const { tiling, painting } = latest.current;
       const r = reliefNow.get();
-      const view = { turn: turnNow.get() * Math.min(1, Math.max(0, r)), relief: r };
+      const view = viewAt(r);
       const top = Math.max(0, ...targets.current.values());
-      const full = sceneOf(tiling, painting, (key) => targets.current.get(key) ?? 0, melt, view, top);
+      const full = sceneOf(
+        tiling,
+        painting,
+        partsRef.current,
+        (key) => targets.current.get(key) ?? 0,
+        view,
+        top,
+      );
       drawScene(context, full, { hairline: 1 / scale, gridColor: null });
     },
   };
