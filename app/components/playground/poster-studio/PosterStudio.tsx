@@ -70,11 +70,11 @@ import {
   readPalette,
   type Palette,
 } from "./palette";
+import ColorField from "./ColorField";
 import { BlendPicker, BrushPicker, type BrushPreviews } from "./Pickers";
 import { PosterRenderer } from "./renderer";
 import ShapeGlyph from "./ShapeGlyph";
 import { SHAPES, shapeLabel, type ShapeKind } from "./shapes";
-import Swatches from "./Swatches";
 import "./PosterStudio.scss";
 
 const item = playgroundItems.find((entry) => entry.id === "poster-studio")!;
@@ -92,6 +92,16 @@ const TOOL_OPTIONS: { value: Tool; label: string }[] = [
 
 // Single keys that pick a tool while the studio has focus.
 const TOOL_KEYS: Record<string, Tool> = { d: "draw", s: "shape", v: "select" };
+
+/** Cmd on a Mac, Ctrl elsewhere: held, it lends the Select tool. */
+const isCommandKey = (key: string) => key === "Meta" || key === "Control";
+const commandHeld = (event: { metaKey: boolean; ctrlKey: boolean }) =>
+  event.metaKey || event.ctrlKey;
+
+/** A box that takes typing, where the editing keys are its own. */
+const isTextBox = (target: EventTarget | null) =>
+  target instanceof HTMLInputElement &&
+  (target.type === "text" || target.type === "number");
 
 const SHAPE_OPTIONS = SHAPES.map(({ value, label }) => ({
   value,
@@ -132,6 +142,10 @@ const MIN_SHAPE_SIZE = 0.01;
 // While items move, the middle of their box snaps to the poster's centre
 // lines when it comes this close, in CSS pixels; Alt moves them freely.
 const SNAP_PX = 6;
+
+// A paste lands this far down and right of what was copied (or of the
+// last paste), in poster widths, so the copy shows beside the original.
+const PASTE_OFFSET = 0.04;
 
 // The turn buttons turn a shape by this many degrees, and a turn by drag
 // snaps to steps of it with Shift.
@@ -352,6 +366,10 @@ function PosterStudio() {
   const [state, dispatch] = useReducer(reducer, INITIAL_STATE);
   const { poster } = state;
   const [tool, setTool] = useState<Tool>("draw");
+  // While Cmd (Ctrl) is held, the Select tool on loan: `tool` is the one
+  // that comes back when it's let go.
+  const [lent, setLent] = useState(false);
+  const activeTool: Tool = lent ? "select" : tool;
   const [pen, setPen] = useState<PenStyle>({ brush: "strands", size: 50 });
   // Multiply on cream: the first mark looks plain, the second shows what
   // blending does where they cross.
@@ -361,8 +379,6 @@ function PosterStudio() {
     mode: "multiply",
   });
   const [shapeKind, setShapeKind] = useState<ShapeKind>("circle");
-  const [customPaint, setCustomPaint] = useState<string | null>(null);
-  const [customPaper, setCustomPaper] = useState<string | null>(null);
   const [palette, setPalette] = useState<Palette | null>(null);
   const [previews, setPreviews] = useState<BrushPreviews>({});
   const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
@@ -397,6 +413,8 @@ function PosterStudio() {
   const gesture = useRef<Gesture | null>(null);
   const snapped = useRef({ x: false, y: false });
   const itemCount = useRef(0);
+  // Copied items, as they were when copied (or last pasted).
+  const clipboard = useRef<Item[]>([]);
   const pendingDraw = useRef(0);
   const titleId = useId();
   const hintId = useId();
@@ -407,23 +425,25 @@ function PosterStudio() {
   // The selection, bottom to top; the item picked last, whose settings the
   // panel shows; and the one item, when only one is picked (grips are for
   // a single shape).
-  const activeIds = tool === "select" ? selectedIds : [];
+  const activeIds = activeTool === "select" ? selectedIds : [];
   const selection = poster.items.filter((entry) => activeIds.includes(entry.id));
   const primary =
     selection.find((entry) => entry.id === activeIds.at(-1)) ?? selection.at(-1);
   const selected = selection.length === 1 ? selection[0] : undefined;
-  const frame = tool === "select" ? (liveFrame ?? frameOf(selection)) : null;
+  const frame = activeTool === "select" ? (liveFrame ?? frameOf(selection)) : null;
   // A lone shape's frame is the shape itself.
   const ownFrame = selected?.type === "shape";
   const selectedIndex = selected ? poster.items.indexOf(selected) : -1;
   const hovered =
-    tool === "select" && hoveredId !== null && !activeIds.includes(hoveredId)
+    activeTool === "select" && hoveredId !== null && !activeIds.includes(hoveredId)
       ? poster.items.find((entry) => entry.id === hoveredId)
       : undefined;
   const empty = !poster.items.length;
   const firstStroke = selection.find((entry) => entry.type === "stroke");
   const firstShape = selection.find((entry) => entry.type === "shape");
-  // What the panel shows and changes: the selection, or the next item.
+  // What the panel shows and changes: the selection, or the next item (for
+  // the tool picked, not one lent while Cmd is held, so the panel holds
+  // still under Cmd+Z).
   const shownInk = primary ?? ink;
   const shownPen = (primary?.type === "stroke" ? primary : firstStroke) ?? pen;
   const shownShape =
@@ -434,7 +454,7 @@ function PosterStudio() {
 
   // The poster as drawn: with a blend mode under preview on the selection.
   const shown = useMemo(() => {
-    const ids = tool === "select" ? selectedIds : [];
+    const ids = activeTool === "select" ? selectedIds : [];
     if (!preview || !ids.length) return poster;
     return {
       ...poster,
@@ -442,7 +462,7 @@ function PosterStudio() {
         ids.includes(entry.id) ? { ...entry, mode: preview } : entry,
       ),
     };
-  }, [poster, preview, selectedIds, tool]);
+  }, [poster, preview, selectedIds, activeTool]);
 
   // --- Drawing. -------------------------------------------------------------
 
@@ -645,16 +665,21 @@ function PosterStudio() {
 
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (gesture.current || event.button !== 0) return;
+    // A Cmd let go where the page didn't hear it (another window had the
+    // keys) ends the loan here.
+    const stale = lent && !commandHeld(event);
+    if (stale) returnTool();
+    const current = stale && !selectedIds.length ? tool : activeTool;
     const point = toPoster(event);
     const capture = () => frameRef.current!.setPointerCapture(event.pointerId);
 
-    if (tool === "draw") {
+    if (current === "draw") {
       const p = pressureOf(event.nativeEvent, null);
       if (beginStroke(event.pointerId, { ...point, p }, event.timeStamp)) capture();
       return;
     }
 
-    if (tool === "shape") {
+    if (current === "shape") {
       const style = newInk();
       if (!style) return;
       gesture.current = {
@@ -688,7 +713,9 @@ function PosterStudio() {
       return;
     }
     const hit = itemAt(poster.items, point.x, point.y, px(PICK_SLACK_PX));
-    const adding = event.shiftKey || event.metaKey || event.ctrlKey;
+    // Cmd adds to the selection in Select, but not while it is what lends
+    // Select: then only Shift adds.
+    const adding = event.shiftKey || (!lent && commandHeld(event));
     // Inside a group's frame, even between its items, a drag moves it all.
     if (!hit && !adding && frame && selection.length > 1) {
       const [lx, ly] = toFrame(frame, point.x, point.y);
@@ -788,7 +815,7 @@ function PosterStudio() {
     const active = gesture.current;
     if (!active || active.source !== event.pointerId) {
       // Hovering in Select: which item, or grip, is under the pointer.
-      if (tool !== "select" || event.pointerType === "touch") return;
+      if (activeTool !== "select" || event.pointerType === "touch") return;
       const { x, y } = toPoster(event);
       const grip = gripAt(x, y);
       const hit = grip ? undefined : itemAt(poster.items, x, y, px(PICK_SLACK_PX));
@@ -1049,8 +1076,8 @@ function PosterStudio() {
   const onFrameKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     // Cmd/Ctrl+A picks every item, as in any editor.
     if (
-      tool === "select" &&
-      (event.metaKey || event.ctrlKey) &&
+      activeTool === "select" &&
+      commandHeld(event) &&
       event.key.toLowerCase() === "a"
     ) {
       event.preventDefault();
@@ -1062,7 +1089,7 @@ function PosterStudio() {
     const arrow = ARROWS[key];
     const step = event.shiftKey ? KEY_STEP_LARGE : KEY_STEP;
 
-    if (tool === "select") {
+    if (activeTool === "select") {
       const count = poster.items.length;
       if ((key === "[" || key === "]") && count) {
         event.preventDefault();
@@ -1086,7 +1113,7 @@ function PosterStudio() {
       return;
     }
 
-    if (tool !== "draw") return;
+    if (activeTool !== "draw") return;
     if (arrow) {
       event.preventDefault();
       const x = Math.min(1, Math.max(0, keyPen.x + arrow[0] * step));
@@ -1130,9 +1157,80 @@ function PosterStudio() {
 
   const changeTool = (next: Tool) => {
     setTool(next);
+    setLent(false);
     setHoveredId(null);
     setOverGrip(null);
     if (next !== "select") setSelectedIds([]);
+  };
+
+  /**
+   * Cmd let go: the tool picked comes back, unless something got selected
+   * (or is moving) on the loan, which keeps Select, as a new shape does.
+   */
+  const returnTool = () => {
+    setLent(false);
+    if (selectedIds.length || gesture.current) {
+      setTool("select");
+    } else {
+      setHoveredId(null);
+      setOverGrip(null);
+    }
+  };
+
+  // Holding Cmd (Ctrl) anywhere lends Select; letting go, or leaving the
+  // window while it's held (Cmd+Tab), gives it back. Not in a text box,
+  // where Cmd is for its own editing keys, nor mid-stroke.
+  useEffect(() => {
+    const onDown = (event: KeyboardEvent) => {
+      if (!isCommandKey(event.key) || event.repeat || lent) return;
+      if (tool === "select" || gesture.current || isTextBox(event.target)) return;
+      setLent(true);
+    };
+    const onUp = (event: KeyboardEvent) => {
+      if (isCommandKey(event.key) && lent) returnTool();
+    };
+    const onBlur = () => {
+      if (lent) returnTool();
+    };
+    window.addEventListener("keydown", onDown);
+    window.addEventListener("keyup", onUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onDown);
+      window.removeEventListener("keyup", onUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  });
+
+  /** Keeps the selection to paste later, as it is now. */
+  const copySelection = () => {
+    clipboard.current = selection;
+    setAnnouncement(
+      selected ? `${nameOf(selected)} copied` : `${selection.length} items copied`,
+    );
+  };
+
+  /**
+   * Lays copies of what was copied on top, a step down and right, and
+   * selects them; the next paste lands a step further on.
+   */
+  const paste = () => {
+    const copies = clipboard.current.map((entry): Item => {
+      const id = nextId();
+      return entry.type === "shape"
+        ? { ...entry, id, x: entry.x + PASTE_OFFSET, y: entry.y + PASTE_OFFSET }
+        : { ...entry, id, dx: entry.dx + PASTE_OFFSET, dy: entry.dy + PASTE_OFFSET };
+    });
+    if (!copies.length) return;
+    clipboard.current = copies;
+    dispatch({ type: "insert", items: copies });
+    setTool("select");
+    setSelectedIds(copies.map((entry) => entry.id));
+    setAnnouncement(
+      copies.length === 1
+        ? `${nameOf(copies[0])} pasted and selected`
+        : `${copies.length} items pasted and selected`,
+    );
   };
 
   /**
@@ -1158,6 +1256,10 @@ function PosterStudio() {
     if (selection.length) editSelection({ shape });
     else setShapeKind(shape);
   };
+
+  // A visit to a color picker is one step to undo, apart from the edits
+  // before and after it.
+  const settle = () => dispatch({ type: "settle" });
 
   /** Turns the selection about its frame's centre, as one step. */
   const turn = (degrees: number) => {
@@ -1256,14 +1358,35 @@ function PosterStudio() {
     takeImage(event.dataTransfer.files[0]);
   };
 
-  // Shortcuts anywhere in the studio: Cmd/Ctrl+Z undoes; D, S and V pick a
-  // tool, except while typing into a field.
+  // Shortcuts anywhere in the studio: Cmd/Ctrl+Z undoes, C copies the
+  // selection and V pastes it, except in a text or number box (where they
+  // edit the text) or with page text selected; D, S and V pick a tool,
+  // except while typing into a field.
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const key = event.key.toLowerCase();
-    if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && key === "z") {
-      event.preventDefault();
-      undo();
-      return;
+    const textSelected = !(window.getSelection()?.isCollapsed ?? true);
+    if (
+      commandHeld(event) &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !isTextBox(event.target) &&
+      !textSelected
+    ) {
+      if (key === "z") {
+        event.preventDefault();
+        undo();
+        return;
+      }
+      if (key === "c" && selection.length) {
+        event.preventDefault();
+        copySelection();
+        return;
+      }
+      if (key === "v" && clipboard.current.length) {
+        event.preventDefault();
+        paste();
+        return;
+      }
     }
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     // Not while typing into a field, nor in a menu: React passes a menu's
@@ -1365,30 +1488,6 @@ function PosterStudio() {
 
       {/* --- The poster. --- */}
       <div className="poster-studio-workspace">
-        <div
-          className="poster-studio-toolbar enter"
-          style={{ "--i": 2 } as React.CSSProperties}
-        >
-          <div className="poster-studio-tools">
-            <VariantSwitcher
-              label="Tool"
-              options={TOOL_OPTIONS}
-              value={tool}
-              onChange={changeTool}
-            />
-          </div>
-          <IconButton
-            variant="ghost"
-            icon={Undo2}
-            aria-label="Undo"
-            disabled={!state.history.length}
-            onClick={(event) => {
-              if (state.history.length === 1) handOffFocus(event.currentTarget);
-              undo();
-            }}
-          />
-        </div>
-
         <div className="poster-studio-stage">
           <div
             ref={frameRef}
@@ -1397,7 +1496,7 @@ function PosterStudio() {
             aria-label="Poster"
             aria-describedby={hintId}
             tabIndex={0}
-            data-tool={tool}
+            data-tool={activeTool}
             data-over={
               overGrip?.kind === "rotate"
                 ? "rotate"
@@ -1575,9 +1674,30 @@ function PosterStudio() {
         aria-label="Poster settings"
       >
         <div className="poster-studio-settings">
+          <IconButton
+            variant="ghost"
+            icon={Undo2}
+            aria-label="Undo"
+            className="poster-studio-undo"
+            disabled={!state.history.length}
+            onClick={(event) => {
+              if (state.history.length === 1) handOffFocus(event.currentTarget);
+              undo();
+            }}
+          />
           <SoundToggle />
           <ThemeToggle />
         </div>
+
+        {/* While Cmd is held the switcher shows Select, the tool on loan. */}
+        <Section title="Tool">
+          <VariantSwitcher
+            label="Tool"
+            options={TOOL_OPTIONS}
+            value={activeTool}
+            onChange={changeTool}
+          />
+        </Section>
 
         {selection.length > 0 && (
           <section className="poster-studio-section poster-studio-selection" aria-label="Selection">
@@ -1650,6 +1770,7 @@ function PosterStudio() {
                 value={shownPen.size}
                 onChange={(size) => changePen({ size: Math.round(size) })}
                 celebrate={false}
+                readout="end"
               />
             </div>
           </Section>
@@ -1673,54 +1794,44 @@ function PosterStudio() {
               onChange={(mode) => changeInk({ mode })}
               onPreview={selection.length ? setPreview : undefined}
             />
-            <div className="poster-studio-field">
-              <span className="poster-studio-caption" aria-hidden="true">
-                Opacity
-              </span>
-              <Slider
-                label="Opacity"
-                value={shownInk.opacity * 100}
-                onChange={(opacity) => changeInk({ opacity: Math.round(opacity) / 100 })}
-                celebrate={false}
-              />
-            </div>
-            <Swatches
-              legend="Color"
+            <ColorField
+              label="Color"
+              value={shownInk.color}
+              onChange={(color) => changeInk({ color })}
+              opacity={shownInk.opacity}
+              onOpacityChange={(opacity) => changeInk({ opacity })}
+              swatchesLabel="Paints"
               swatches={PAINTS}
               token={paintToken}
               colors={palette?.paints ?? null}
-              value={shownInk.color}
-              customColor={customPaint}
-              customLabel="Custom color"
-              onPick={(color, custom) => {
-                if (custom) setCustomPaint(color);
-                changeInk({ color });
-              }}
+              onOpenChange={settle}
             />
           </Section>
         )}
 
         <Section title="Poster">
-          <VariantSwitcher
-            label="Format"
-            options={[...FORMATS]}
-            value={poster.format}
-            onChange={(format) => dispatch({ type: "format", format })}
-          />
-          <Swatches
-            legend="Paper"
+          <div className="poster-studio-field">
+            <span className="poster-studio-caption" aria-hidden="true">
+              Format
+            </span>
+            <VariantSwitcher
+              label="Format"
+              options={[...FORMATS]}
+              value={poster.format}
+              onChange={(format) => dispatch({ type: "format", format })}
+            />
+          </div>
+          <ColorField
+            label="Paper"
+            value={poster.paper}
+            onChange={(paper) => dispatch({ type: "paper", paper })}
+            swatchesLabel="Papers"
             swatches={PAPERS}
             token={paperToken}
             colors={palette?.papers ?? null}
-            value={poster.paper}
-            customColor={customPaper}
-            customLabel="Custom paper"
-            onPick={(paper, custom) => {
-              if (custom) setCustomPaper(paper);
-              dispatch({ type: "paper", paper });
-            }}
+            onOpenChange={settle}
           />
-          <div className="poster-studio-row">
+          <div className="poster-studio-row poster-studio-image-row">
             <input
               ref={fileRef}
               type="file"
@@ -1787,6 +1898,7 @@ function PosterStudio() {
           <Button
             variant="solid"
             icon={Download}
+            className="poster-studio-download"
             disabled={(empty && !poster.image) || !supported}
             isLoading={exporting}
             data-sound="send"
@@ -1798,7 +1910,8 @@ function PosterStudio() {
       </aside>
 
       <p id={hintId} className="sr-only">
-        D, S and V pick the Draw, Shape and Select tools. Draw with a mouse,
+        D, S and V pick the Draw, Shape and Select tools, and holding
+        Command or Control selects until it is let go. Draw with a mouse,
         a finger or a pen: a pen’s pressure sets the line’s weight, and
         otherwise your speed does. With the keyboard, the arrow keys move
         the pen, Shift moves it further, and Space or Enter puts it down and
@@ -1809,7 +1922,8 @@ function PosterStudio() {
         turn to 15 degrees. Shift-click adds to the selection, dragging on
         bare poster selects what the box touches, and Command or Control A
         selects everything; what moves snaps to the poster’s centre lines,
-        unless Alt is held. The square brackets step
+        unless Alt is held. Command or Control C copies the selection and V
+        pastes it, a step down and right. The square brackets step
         through them, the arrow keys nudge the selection, Delete removes it
         and Escape lets it go. Command or Control Z undoes. Drop an image on
         the poster to draw over it.
