@@ -1,9 +1,9 @@
 "use client";
 
 import React, { useEffect, useId, useMemo, useReducer, useRef, useState } from "react";
-import { Download, Plus, Trash2, Undo2 } from "lucide-react";
+import { Download, Plus, RotateCw, Trash2, Undo2 } from "lucide-react";
 import { useReducedMotion } from "motion/react";
-import { Button } from "./Button";
+import { Button, IconButton } from "./Button";
 import ShowcaseStage from "./ShowcaseStage";
 import Slider from "./Slider";
 import VariantSwitcher from "./VariantSwitcher";
@@ -26,6 +26,7 @@ import {
   type Shape,
   type Tiling,
 } from "./grid-geometry";
+import { useGridRelief } from "./useGridRelief";
 import {
   meltStep,
   playClear,
@@ -34,10 +35,14 @@ import {
   playErase,
   playMelt,
   playPaint,
+  playRelief,
   playShape,
   playSwatch,
   playTool,
+  playTurn,
   playUndo,
+  reliefStep,
+  type PaintVoice,
 } from "./grid-paint-sounds";
 import "./GridPaint.scss";
 
@@ -465,7 +470,13 @@ const EXPORT_SEAM = 1;
 // returns. FileSaver.js waits this long too.
 const REVOKE_AFTER_MS = 40_000;
 
-function downloadPng(tiling: Tiling, painting: Painting, melt: number) {
+function downloadPng(
+  tiling: Tiling,
+  painting: Painting,
+  melt: number,
+  /** Draws the picture instead, at the export's scale: the relief view. */
+  drawInstead?: (context: CanvasRenderingContext2D, scale: number) => void,
+) {
   const canvas = document.createElement("canvas");
   canvas.width = FRAME * EXPORT_SCALE;
   canvas.height = FRAME * EXPORT_SCALE;
@@ -474,7 +485,9 @@ function downloadPng(tiling: Tiling, painting: Painting, melt: number) {
   context.scale(EXPORT_SCALE, EXPORT_SCALE);
   context.lineJoin = "round";
   context.lineWidth = EXPORT_SEAM;
-  if (melt) {
+  if (drawInstead) {
+    drawInstead(context, EXPORT_SCALE);
+  } else if (melt) {
     // The pieces in the order the frame draws them, stroked like the
     // cells; a canvas path takes the SVG path as it is.
     for (const [color, path] of meltedLayers(meltedOf(tiling, painting, melt))) {
@@ -536,6 +549,10 @@ function GridPaint() {
   const melted = melt > 0;
   // The melt's last tenth, so the slider drips once as it passes each.
   const meltTenth = useRef(0);
+  // The relief's, so it knocks once as it passes each.
+  const reliefTenth = useRef(0);
+  // Whether the frame has keyboard focus, for the relief to draw the cursor.
+  const [keyboardFocus, setKeyboardFocus] = useState(false);
   const reducedMotion = useReducedMotion();
 
   const frameRef = useRef<HTMLDivElement>(null);
@@ -572,6 +589,25 @@ function GridPaint() {
   const cursorPoint =
     cursor ?? tiling.cell(tiling.hit(FRAME / 2, FRAME / 2))!.anchor;
   const cursorKey = cursorCell(tiling, cursorPoint);
+
+  // Relief: each colour at its own height, on a board that tips and turns.
+  const heightOrder = useMemo(
+    () => (palette ? [...SWATCHES.map(({ id }) => palette[id]), palette.custom] : []),
+    [palette],
+  );
+  const relief = useGridRelief({
+    frame: frameRef,
+    tiling,
+    painting: state.painting,
+    melt,
+    order: heightOrder,
+    hover,
+    paint,
+    cursor: cursorKey,
+    showCursor: keyboardFocus,
+  });
+  // How paint sounds landing: as a block in relief, else wet or crisp.
+  const voice: PaintVoice = relief.shown ? "knock" : melted ? "bloop" : "stamp";
 
   const describe = (point: Point, painted: boolean) => {
     const column = Math.floor(Math.max(0, point[0]) / tiling.step[0]) + 1;
@@ -610,7 +646,7 @@ function GridPaint() {
     const last = changed.at(-1);
     if (!last) return;
     const at = tiling.cell(last)!.center;
-    if (color) playPaint(at, melted);
+    if (color) playPaint(at, voice, relief.heightShare(color));
     else playErase(at);
   };
 
@@ -627,10 +663,12 @@ function GridPaint() {
     const strokeColor = erases ? null : paint;
     stroke.current = { id: event.pointerId, color: strokeColor, last: point };
     setHover(null);
-    if (inFrame(...point)) setCursor(tiling.cell(tiling.hit(...point))!.anchor);
 
     const keys = new Set<string>();
-    cellsAlong(point, point, keys);
+    if (relief.shown) relief.cellsAlong(point, point, keys);
+    else cellsAlong(point, point, keys);
+    const first = keys.values().next().value;
+    if (first) setCursor(tiling.cell(first)!.anchor);
     soundStroke([...keys], strokeColor);
     dispatch({ type: "stroke-start" });
     dispatch({ type: "stroke", keys: [...keys], color: strokeColor });
@@ -645,7 +683,8 @@ function GridPaint() {
       const keys = new Set<string>();
       for (const sample of samples.length ? samples : [event.nativeEvent]) {
         const point = toFrame(sample);
-        cellsAlong(active.last, point, keys);
+        if (relief.shown) relief.cellsAlong(active.last, point, keys);
+        else cellsAlong(active.last, point, keys);
         active.last = point;
       }
       if (keys.size) {
@@ -656,7 +695,8 @@ function GridPaint() {
     }
     if (event.pointerType === "touch") return;
     const point = toFrame(event);
-    setHover(inFrame(...point) ? tiling.hit(...point) : null);
+    if (relief.shown) setHover(relief.pick(point));
+    else setHover(inFrame(...point) ? tiling.hit(...point) : null);
   };
 
   const endStroke = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -677,10 +717,21 @@ function GridPaint() {
   };
 
   const onFrameKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    // A key pressed in a frame focused by the mouse turns its focus into
+    // keyboard focus: the relief draws its cursor from then on, as the
+    // flat frame's :focus-visible does.
+    setKeyboardFocus(event.currentTarget.matches(":focus-visible"));
     if (event.metaKey || event.ctrlKey || event.altKey) return;
-    const direction = ARROWS[event.key];
-    if (direction) {
+    const arrow = ARROWS[event.key];
+    if (arrow) {
       event.preventDefault();
+      // In relief the arrows go the way the turned board shows: each
+      // quarter turn of the board turns them back a quarter.
+      let direction = arrow;
+      const quarters = relief.shown ? ((relief.quarterTurns() % 4) + 4) % 4 : 0;
+      for (let turn = 0; turn < quarters; turn++) {
+        direction = [direction[1], -direction[0]];
+      }
       const next = moveCursor(tiling, cursorPoint, direction);
       setCursor(next);
       if (event.shiftKey) applyAt(next);
@@ -736,6 +787,7 @@ function GridPaint() {
     setClearings((current) =>
       current.filter((clearing) => clearing.painting !== previous.painting),
     );
+    relief.stopSinking();
     playUndo();
     dispatch({ type: "undo" });
     setAnnouncement("Undone");
@@ -748,7 +800,9 @@ function GridPaint() {
 
   const onClear = (event: React.MouseEvent<HTMLButtonElement>) => {
     handOffFocus(event.currentTarget);
-    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (relief.shown) {
+      relief.sink(state.painting);
+    } else if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
       const clearing = clearingOf(
         ++clearCount.current,
         tiling,
@@ -766,7 +820,12 @@ function GridPaint() {
 
   const onDownload = () => {
     playDownload();
-    downloadPng(tiling, state.painting, melt);
+    downloadPng(
+      tiling,
+      state.painting,
+      melt,
+      relief.shown ? relief.drawExport : undefined,
+    );
     setAnnouncement(`Downloading ${EXPORT_NAME}`);
   };
 
@@ -1001,6 +1060,11 @@ function GridPaint() {
           aria-describedby={hintId}
           tabIndex={0}
           data-tool={tool}
+          data-relief={relief.shown || undefined}
+          onFocus={(event) =>
+            setKeyboardFocus(event.currentTarget.matches(":focus-visible"))
+          }
+          onBlur={() => setKeyboardFocus(false)}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={endStroke}
@@ -1042,6 +1106,11 @@ function GridPaint() {
               points={tiling.cell(cursorKey)!.svgPoints}
             />
           </svg>
+          <canvas
+            ref={relief.canvasRef}
+            className="grid-paint-relief"
+            aria-hidden="true"
+          />
         </div>
         <p id={hintId} className="sr-only">
           Drag to paint; drag with the right button to erase. With the
@@ -1085,6 +1154,37 @@ function GridPaint() {
                 readout="end"
               />
             </div>
+            <div className="grid-paint-field">
+              <div className="grid-paint-field-head">
+                <span className="grid-paint-caption" aria-hidden="true">
+                  Relief
+                </span>
+                <IconButton
+                  variant="ghost"
+                  icon={RotateCw}
+                  aria-label="Turn the board"
+                  disabled={!relief.relief}
+                  data-sound="none"
+                  onClick={() => {
+                    playTurn();
+                    relief.turn();
+                  }}
+                />
+              </div>
+              <Slider
+                label="Relief"
+                value={relief.relief * 100}
+                onChange={(percent) => {
+                  const next = Math.round(percent) / 100;
+                  const tenth = reliefStep(next);
+                  if (tenth !== reliefTenth.current) playRelief(tenth);
+                  reliefTenth.current = tenth;
+                  relief.setRelief(next);
+                }}
+                celebrate={false}
+                readout="end"
+              />
+            </div>
           </fieldset>
 
           <fieldset className="grid-paint-group">
@@ -1095,7 +1195,7 @@ function GridPaint() {
               sound="none"
               value={tool}
               onChange={(next) => {
-                playTool(next, melted);
+                playTool(next, voice);
                 setTool(next);
               }}
             />

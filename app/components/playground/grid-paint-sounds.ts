@@ -2,8 +2,10 @@
 // Grid Paint's sounds. Each one is made for what it answers: paint lands as
 // a note (a crisp stamp on sharp cells, a wet bloop once they melt) pitched
 // by how high on the frame it is, the eraser scrubs, the shapes play in the
-// waveform they're named for, the grain clicks higher as it gets finer.
-// Undo, Clear and Download borrow the Core patch's undo, whoosh and save.
+// waveform they're named for, the grain clicks higher as it gets finer. In
+// relief a block knocks like wood as it lands, the board slides as it
+// turns. Undo, Clear and Download borrow the Core patch's undo, whoosh and
+// save.
 //
 // Like every sound on the site they are silent unless the visitor has
 // turned sound on, and they play through "@web-kits/audio" (not "/react"),
@@ -11,7 +13,7 @@
 // ---------------------------------------------------------------------------
 
 import { defineSound, type SoundDefinition } from "@web-kits/audio";
-import { save, undo, whoosh } from "@/.web-kits/core";
+import { save, slide, undo, whoosh } from "@/.web-kits/core";
 import { isSoundEnabled } from "@/app/sound-preference";
 import { FRAME, type Point, type Shape } from "./grid-geometry";
 
@@ -81,14 +83,33 @@ const scrub: SoundDefinition = {
   gain: 0.1,
 };
 
+// In relief, paint stacks a block: a woodblock knock, its FM partial
+// inharmonic like struck wood, a note higher the higher the block stands.
+const knock: SoundDefinition = {
+  source: { type: "sine", frequency: 392, fm: { ratio: 2.4, depth: 260 } },
+  envelope: { attack: 0, decay: 0.06, sustain: 0, release: 0.02 },
+  gain: 0.16,
+};
+
+/** How paint lands: on sharp cells, melted ones, or as blocks in relief. */
+export type PaintVoice = "stamp" | "bloop" | "knock";
+const PAINT_VOICES: Record<PaintVoice, SoundDefinition> = { stamp, bloop, knock };
+
 let lastNoteAt = -Infinity;
 
-/** Paint landing on the cell centred at `at`; `melted`, it lands wet. */
-export function playPaint(at: Point, melted: boolean) {
+/**
+ * Paint landing on the cell centred at `at`. A stamp or a bloop is pitched
+ * by how high on the frame the cell is; a knock by `rise`, how high its
+ * block stands as a share of the tallest.
+ */
+export function playPaint(at: Point, voice: PaintVoice, rise = 0) {
   const now = performance.now();
   if (now - lastNoteAt < NOTE_GAP_MS) return;
   lastNoteAt = now;
-  play(melted ? bloop : stamp)(placeOf(at));
+  const place = placeOf(at);
+  const detune =
+    voice === "knock" ? noteCents(Math.round(rise * (NOTE_COUNT - 1))) : place.detune;
+  play(PAINT_VOICES[voice])({ detune, pan: place.pan });
 }
 
 /** Paint rubbed off the cell centred at `at`. */
@@ -115,9 +136,9 @@ export function playSwatch(index: number) {
 }
 
 /** A tool picked: the brush answers with paint, the eraser with a rub. */
-export function playTool(tool: "brush" | "eraser", melted: boolean) {
+export function playTool(tool: "brush" | "eraser", voice: PaintVoice) {
   if (tool === "eraser") play(scrub)();
-  else play(melted ? bloop : stamp)({ detune: noteCents(NOTE_COUNT / 2) });
+  else play(PAINT_VOICES[voice])({ detune: noteCents(NOTE_COUNT / 2) });
 }
 
 // A new cell shape re-tiles the picture: three notes settling downwards, in
@@ -178,6 +199,26 @@ export const meltStep = (melt: number) => Math.round(melt * MELT_STEPS);
 export function playMelt(step: number) {
   play(drip)({ detune: -step * CENTS_PER_SEMITONE });
 }
+
+// The relief knocks as it passes each tenth, a semitone higher each time:
+// the blocks rising, the opposite of the melt's falling drip.
+const RELIEF_STEPS = 10;
+const rising: SoundDefinition = {
+  source: { type: "sine", frequency: 523, fm: { ratio: 2.4, depth: 120 } },
+  envelope: { attack: 0, decay: 0.03, sustain: 0, release: 0.01 },
+  gain: 0.1,
+};
+
+/** Which tenth of the relief `relief` (0 to 1) is in. */
+export const reliefStep = (relief: number) => Math.round(relief * RELIEF_STEPS);
+
+export function playRelief(step: number) {
+  play(rising)({ detune: step * CENTS_PER_SEMITONE });
+}
+
+// Turning the board slides it round: the Core patch's slide, a sweep of
+// filtered noise.
+export const playTurn = play(slide);
 
 export const playUndo = play(undo);
 export const playClear = play(whoosh);

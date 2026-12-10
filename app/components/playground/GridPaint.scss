@@ -37,6 +37,7 @@ $joined-line-opacity: 0.3;
 // --- The frame ------------------------------------------------------------
 
 .grid-paint-frame {
+  position: relative;
   flex: $frame-grow 1 $frame-min;
   min-width: 0;
   aspect-ratio: 1;
@@ -58,6 +59,25 @@ $joined-line-opacity: 0.3;
     // The frame takes every pointer event; nothing inside is a target.
     pointer-events: none;
   }
+}
+
+// Relief draws the picture on a canvas over the frame, in place of the flat
+// picture, which stays laid out (it sizes the strokes) but unseen.
+.grid-paint-relief {
+  position: absolute;
+  inset: 0;
+  display: none;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+
+  .grid-paint-frame[data-relief] & {
+    display: block;
+  }
+}
+
+.grid-paint-frame[data-relief] svg {
+  visibility: hidden;
 }
 
 // Drawn over the paint, so the grid stays readable across painted cells.
@@ -321,6 +341,14 @@ $seam-width: 1px;
 .grid-paint-field {
   display: flex;
   flex-direction: column;
+  gap: var(--space-2);
+}
+
+// A field's name, with a control of its own at the other end.
+.grid-paint-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: var(--space-2);
 }
 
