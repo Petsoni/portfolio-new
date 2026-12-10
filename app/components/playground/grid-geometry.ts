@@ -39,6 +39,8 @@ export interface Tiling {
   sampleGap: number;
   /** The grid lines: every edge between cells, once. */
   edges: Edge[];
+  /** Length of a cell's side: every cell of a tiling has sides this long. */
+  side: number;
 }
 
 export interface Edge {
@@ -89,10 +91,16 @@ function visible({ points }: Candidate) {
   );
 }
 
+/**
+ * A tiling from its candidate cells. `square` is the side of the square
+ * cell at this density, the grain every shape shares; `side` is the side
+ * of this tiling's own cells.
+ */
 function assemble(
   candidates: Candidate[],
   hit: Tiling["hit"],
   step: Point,
+  square: number,
   side: number,
 ): Tiling {
   const cells = candidates.filter(visible).map(buildCell);
@@ -118,8 +126,9 @@ function assemble(
     step,
     // A quarter of the square cell's side is under half the narrowest
     // cell's inradius (the triangle's, 0.44 of the side).
-    sampleGap: side / 4,
+    sampleGap: square / 4,
     edges: [...edges.values()],
+    side,
   };
 }
 
@@ -144,7 +153,7 @@ function squareTiling(a: number, across: number): Tiling {
   }
   const hit = (x: number, y: number) =>
     `${Math.floor(x / a)},${Math.floor(y / a)}`;
-  return assemble(candidates, hit, [a, a], a);
+  return assemble(candidates, hit, [a, a], a, a);
 }
 
 // Pointy-top hexagons in offset rows, odd rows shoved right by half a cell
@@ -197,7 +206,7 @@ function hexagonTiling(a: number): Tiling {
     return `${rq + (rr - parity(rr)) / 2},${rr}`;
   };
 
-  return assemble(candidates, hit, [width, rowHeight], a);
+  return assemble(candidates, hit, [width, rowHeight], a, radius);
 }
 
 // Equilateral triangles of side b in rows of height h, pointing down and up
@@ -242,7 +251,7 @@ function triangleTiling(a: number): Tiling {
     return `${i},${j},${half}`;
   };
 
-  return assemble(candidates, hit, [side / 2, height], a);
+  return assemble(candidates, hit, [side / 2, height], a, side);
 }
 
 // Diamonds twice as wide as tall, the isometric tile of pixel art. Indexed
@@ -279,7 +288,7 @@ function diamondTiling(a: number): Tiling {
   const hit = (x: number, y: number) =>
     `${Math.floor(x / dw + y / dh)},${Math.floor(y / dh - x / dw)}`;
 
-  return assemble(candidates, hit, [dw / 2, dh], a);
+  return assemble(candidates, hit, [dw / 2, dh], a, Math.hypot(dw / 2, dh / 2));
 }
 
 const cache = new Map<string, Tiling>();
@@ -407,4 +416,171 @@ export function resample(
     if (color) next[cell.key] = color;
   }
   return next;
+}
+
+// --- Melt: a colour's cells drawn as one soft shape. ----------------------
+
+/** A vertex's name: rounded, the same from every cell that has it. */
+const vertexId = ([x, y]: Point) => `${round(x)},${round(y)}`;
+
+const minus = ([ax, ay]: Point, [bx, by]: Point): Point => [ax - bx, ay - by];
+const cross = ([ax, ay]: Point, [bx, by]: Point) => ax * by - ay * bx;
+const dot = ([ax, ay]: Point, [bx, by]: Point) => ax * bx + ay * by;
+
+/**
+ * How far one heading turns to reach another, in radians: positive is
+ * clockwise on screen (y runs down), the way every cell is listed.
+ */
+const turn = (from: Point, to: Point) =>
+  Math.atan2(cross(from, to), dot(from, to));
+
+/** One side of a cell, in the direction the cell lists it. */
+interface Run {
+  id: string;
+  from: Point;
+  to: Point;
+}
+
+/**
+ * The outline of some cells as closed loops of vertices: clockwise round
+ * the cells, the other way round a hole in them. Every cell is listed
+ * clockwise, so a side two of the cells share comes once each way and
+ * cancels; the sides left are the outline.
+ */
+export function outlineOf(tiling: Tiling, keys: Iterable<string>): Point[][] {
+  const runs = new Map<string, Run>();
+  // Each cell once: a second pass would bring back the sides it cancelled.
+  for (const key of new Set(keys)) {
+    const points = tiling.cell(key)?.points;
+    if (!points) continue;
+    points.forEach((from, index) => {
+      const to = points[(index + 1) % points.length];
+      if (runs.delete(`${vertexId(to)}>${vertexId(from)}`)) return;
+      const id = `${vertexId(from)}>${vertexId(to)}`;
+      runs.set(id, { id, from, to });
+    });
+  }
+
+  const leaving = new Map<string, Run[]>();
+  for (const run of runs.values()) {
+    const at = vertexId(run.from);
+    const list = leaving.get(at);
+    if (list) list.push(run);
+    else leaving.set(at, [run]);
+  }
+
+  const used = new Set<string>();
+  const loops: Point[][] = [];
+  for (const first of runs.values()) {
+    if (used.has(first.id)) continue;
+    const loop: Point[] = [];
+    let run: Run | undefined = first;
+    while (run) {
+      used.add(run.id);
+      loop.push(run.from);
+      // Where two of the cells touch only at a corner, two sides leave it:
+      // the one turning hardest back into this cell keeps the two apart,
+      // instead of one figure of eight that rounding would turn inside out.
+      const heading = minus(run.to, run.from);
+      let next: Run | undefined;
+      let sharpest = -Infinity;
+      for (const option of leaving.get(vertexId(run.to)) ?? []) {
+        if (used.has(option.id) && option !== first) continue;
+        const angle = turn(heading, minus(option.to, option.from));
+        if (angle > sharpest) {
+          sharpest = angle;
+          next = option;
+        }
+      }
+      run = next === first ? undefined : next;
+    }
+    loops.push(loop);
+  }
+  return loops;
+}
+
+// Below this cross product, in square viewBox units, two sides run
+// straight on: their shared vertex is no corner. A real corner's is in
+// the hundreds even on the finest grid; rounding noise, under a millionth.
+const STRAIGHT = 1e-6;
+
+/**
+ * A loop as an SVG path with its corners melted: each corner is cut back
+ * `reach` along both its sides and the cut bridged with an arc tangent to
+ * both. An outer corner rounds off; an inner one fills in.
+ *
+ * Reach is measured along the sides rather than given as a radius: at half
+ * a side, a lone square, hexagon or triangle becomes its inscribed circle,
+ * since that circle touches each side at its middle.
+ */
+function meltLoop(loop: Point[], reach: number): string {
+  const corners = loop.filter(
+    (point, index) =>
+      Math.abs(
+        cross(
+          minus(point, loop.at(index - 1)!),
+          minus(loop[(index + 1) % loop.length], point),
+        ),
+      ) > STRAIGHT,
+  );
+  const xy = ([x, y]: Point) => `${round(x)} ${round(y)}`;
+  const path = corners.map((corner, index) => {
+    const into = minus(corner, corners.at(index - 1)!);
+    const out = minus(corners[(index + 1) % corners.length], corner);
+    const intoLength = Math.hypot(...into);
+    const outLength = Math.hypot(...out);
+    // Never past the middle of a side, where the next corner's cut begins.
+    const cut = Math.min(reach, intoLength / 2, outLength / 2);
+    const command = index ? "L" : "M";
+    if (!cut) return `${command}${xy(corner)}`;
+    const angle = turn(into, out);
+    const radius = round(cut / Math.tan(Math.abs(angle) / 2));
+    const start: Point = [
+      corner[0] - (into[0] / intoLength) * cut,
+      corner[1] - (into[1] / intoLength) * cut,
+    ];
+    const end: Point = [
+      corner[0] + (out[0] / outLength) * cut,
+      corner[1] + (out[1] / outLength) * cut,
+    ];
+    // SVG's sweep flag 1 is clockwise on screen: the way an outer corner
+    // turns in a clockwise loop.
+    const sweep = angle > 0 ? 1 : 0;
+    return `${command}${xy(start)}A${radius} ${radius} 0 0 ${sweep} ${xy(end)}`;
+  });
+  return `${path.join("")}Z`;
+}
+
+/**
+ * Some cells melted together `melt` of the way, from 0 (sharp) to 1 (each
+ * corner cut back half a side): one SVG path, holes and all, filled with
+ * the nonzero rule.
+ */
+export function meltedPath(
+  tiling: Tiling,
+  keys: Iterable<string>,
+  melt: number,
+): string {
+  const reach = (melt * tiling.side) / 2;
+  return outlineOf(tiling, keys)
+    .map((loop) => meltLoop(loop, reach))
+    .join("");
+}
+
+/** A painting melted: each colour's cells as one path, in paint order. */
+export function meltPainting(
+  tiling: Tiling,
+  painting: Painting,
+  melt: number,
+): [color: string, path: string][] {
+  const byColor = new Map<string, string[]>();
+  for (const [key, color] of Object.entries(painting)) {
+    const keys = byColor.get(color);
+    if (keys) keys.push(key);
+    else byColor.set(color, [key]);
+  }
+  return [...byColor].map(([color, keys]) => [
+    color,
+    meltedPath(tiling, keys, melt),
+  ]);
 }

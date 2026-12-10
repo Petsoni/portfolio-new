@@ -4,6 +4,7 @@ import React, { useEffect, useId, useMemo, useReducer, useRef, useState } from "
 import { Download, Plus, Trash2, Undo2 } from "lucide-react";
 import { Button } from "./Button";
 import ShowcaseStage from "./ShowcaseStage";
+import Slider from "./Slider";
 import VariantSwitcher from "./VariantSwitcher";
 import {
   FRAME,
@@ -12,6 +13,8 @@ import {
   cursorCell,
   getTiling,
   inFrame,
+  meltedPath,
+  meltPainting,
   moveCursor,
   resample,
   shapeGlyph,
@@ -243,9 +246,25 @@ interface Clearing {
    * frame, so the sweep travels at one speed at every density.
    */
   rows: { at: number; patches: [fill: string, path: string][]; joints: string }[];
+  /**
+   * Melted, the picture is one shape per colour rather than cells: it is
+   * drawn once, as `shapes`, and each band shows the part of it over one
+   * row of cells, on that row's beat. The colour fades where it is, since
+   * a band rising would tear the shape at its edges. `rows` is then empty.
+   */
+  melted?: {
+    shapes: [fill: string, path: string][];
+    bands: { at: number; path: string }[];
+  };
 }
 
-function clearingOf(id: number, tiling: Tiling, painting: Painting): Clearing {
+function clearingOf(
+  id: number,
+  tiling: Tiling,
+  painting: Painting,
+  melt: number,
+): Clearing {
+  if (melt) return meltedClearingOf(id, tiling, painting, melt);
   const rows = cellRows(tiling)
     .map((row) => row.filter((cell) => painting[cell.key]))
     .filter((row) => row.length);
@@ -277,6 +296,39 @@ function clearingOf(id: number, tiling: Tiling, painting: Painting): Clearing {
   };
 }
 
+function meltedClearingOf(
+  id: number,
+  tiling: Tiling,
+  painting: Painting,
+  melt: number,
+): Clearing {
+  // A melted shape reaches past its cells by at most a corner's cut, so
+  // the rows it covers are those within that of a painted cell.
+  const reach = (melt * tiling.side) / 2;
+  const ys = Object.keys(painting).flatMap(
+    (key) => tiling.cell(key)?.points.map(([, y]) => y) ?? [],
+  );
+  const low = Math.min(...ys) - reach;
+  const high = Math.max(...ys) + reach;
+  const rows = cellRows(tiling).filter((row) => {
+    const rowYs = row.flatMap((cell) => cell.points.map(([, y]) => y));
+    return Math.min(...rowYs) < high && Math.max(...rowYs) > low;
+  });
+  const top = rows[0]?.[0].center[1] ?? 0;
+  return {
+    id,
+    painting,
+    rows: [],
+    melted: {
+      shapes: meltPainting(tiling, painting, melt),
+      bands: rows.map((row) => ({
+        at: (row[0].center[1] - top) / FRAME,
+        path: row.map(cellPath).join(""),
+      })),
+    },
+  };
+}
+
 // --- Input. ---------------------------------------------------------------
 
 // PointerEvent.button: the primary button paints with the tool; the
@@ -302,27 +354,36 @@ const EXPORT_SEAM = 1;
 // returns. FileSaver.js waits this long too.
 const REVOKE_AFTER_MS = 40_000;
 
-function downloadPng(tiling: Tiling, painting: Painting) {
+function downloadPng(tiling: Tiling, painting: Painting, melt: number) {
   const canvas = document.createElement("canvas");
   canvas.width = FRAME * EXPORT_SCALE;
   canvas.height = FRAME * EXPORT_SCALE;
   const context = canvas.getContext("2d");
   if (!context) return;
   context.scale(EXPORT_SCALE, EXPORT_SCALE);
-  context.lineJoin = "round";
-  context.lineWidth = EXPORT_SEAM;
-  for (const [key, color] of Object.entries(painting)) {
-    const cell = tiling.cell(key);
-    if (!cell) continue;
-    context.beginPath();
-    cell.points.forEach(([x, y], index) =>
-      index ? context.lineTo(x, y) : context.moveTo(x, y),
-    );
-    context.closePath();
-    context.fillStyle = color;
-    context.strokeStyle = color;
-    context.fill();
-    context.stroke();
+  if (melt) {
+    // One shape per colour, with no seams inside it to hide. A canvas
+    // path takes the SVG path as it is.
+    for (const [color, path] of meltPainting(tiling, painting, melt)) {
+      context.fillStyle = color;
+      context.fill(new Path2D(path));
+    }
+  } else {
+    context.lineJoin = "round";
+    context.lineWidth = EXPORT_SEAM;
+    for (const [key, color] of Object.entries(painting)) {
+      const cell = tiling.cell(key);
+      if (!cell) continue;
+      context.beginPath();
+      cell.points.forEach(([x, y], index) =>
+        index ? context.lineTo(x, y) : context.moveTo(x, y),
+      );
+      context.closePath();
+      context.fillStyle = color;
+      context.strokeStyle = color;
+      context.fill();
+      context.stroke();
+    }
   }
   canvas.toBlob((blob) => {
     if (!blob) return;
@@ -338,7 +399,9 @@ function downloadPng(tiling: Tiling, painting: Painting) {
 /**
  * Grid Paint: a frame tiled in squares, hexagons, triangles or diamonds,
  * painted a cell at a time by dragging across it, with the grid, the
- * paint and the tools in a panel on its right.
+ * paint and the tools in a panel on its right. Melt draws each colour's
+ * cells as one soft shape: outer corners round off, inner ones fill in,
+ * and a lone cell becomes a dot.
  */
 function GridPaint() {
   const [state, dispatch] = useReducer(reducer, INITIAL_STATE);
@@ -353,6 +416,10 @@ function GridPaint() {
   const [announcement, setAnnouncement] = useState("");
   const [clearings, setClearings] = useState<Clearing[]>([]);
   const clearCount = useRef(0);
+  // How far each colour's cells melt into one shape: 0 is sharp cells, 1
+  // cuts every corner back half a side.
+  const [melt, setMelt] = useState(0);
+  const melted = melt > 0;
 
   const frameRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -364,6 +431,9 @@ function GridPaint() {
   } | null>(null);
   const hintId = useId();
   const swatchName = useId();
+  // A melted clearing's shapes and bands are referenced by id; React's ids
+  // carry characters a url(#…) reference would have to escape.
+  const clearingIds = `grid-paint-clearing-${useId().replace(/[^\w-]/g, "")}`;
 
   const tiling = tilingOf(state.grid);
   const empty = isEmpty(state.painting);
@@ -542,8 +612,13 @@ function GridPaint() {
   const onClear = (event: React.MouseEvent<HTMLButtonElement>) => {
     handOffFocus(event.currentTarget);
     if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      const clearing = clearingOf(++clearCount.current, tiling, state.painting);
-      if (clearing.rows.length) {
+      const clearing = clearingOf(
+        ++clearCount.current,
+        tiling,
+        state.painting,
+        melt,
+      );
+      if (clearing.rows.length || clearing.melted?.bands.length) {
         setClearings((current) => [...current, clearing]);
       }
     }
@@ -552,7 +627,7 @@ function GridPaint() {
   };
 
   const onDownload = () => {
-    downloadPng(tiling, state.painting);
+    downloadPng(tiling, state.painting, melt);
     setAnnouncement(`Downloading ${EXPORT_NAME}`);
   };
 
@@ -573,11 +648,12 @@ function GridPaint() {
 
   // The painted cells and the grid lines only redraw when they change, not
   // on every hover. The cells' group is keyed by grid, so a picture moved
-  // into another grid lands afresh.
+  // into another grid lands afresh. Melted, the cells stay, hidden: back at
+  // 0 they are simply there, rather than every one landing again.
   const gridId = `${state.grid.shape}-${state.grid.density}`;
   const cells = useMemo(
     () => (
-      <g key={gridId}>
+      <g key={gridId} visibility={melted ? "hidden" : undefined}>
         {Object.entries(state.painting).map(([key, fill]) => {
           const cell = tiling.cell(key);
           return cell ? (
@@ -591,11 +667,30 @@ function GridPaint() {
         })}
       </g>
     ),
-    [gridId, state.painting, tiling],
+    [gridId, melted, state.painting, tiling],
+  );
+  // Melted, each colour is one shape, drawn over the grid.
+  const shapes = useMemo(
+    () =>
+      melted &&
+      meltPainting(tiling, state.painting, melt).map(([fill, path]) => (
+        <path key={fill} d={path} fill={fill} />
+      )),
+    [melted, melt, state.painting, tiling],
   );
   // A line between two painted cells is drawn fainter than one with a bare
   // cell beside it, so a painted patch reads as one.
   const lines = useMemo(() => {
+    // Melted, the lines go under the paint whole, so a shape reads as one
+    // piece.
+    if (melted) {
+      return (
+        <path
+          className="grid-paint-lines"
+          d={tiling.edges.map(({ path }) => path).join("")}
+        />
+      );
+    }
     let open = "";
     let joined = "";
     for (const { path, cells: sides } of tiling.edges) {
@@ -611,12 +706,12 @@ function GridPaint() {
         <path className="grid-paint-lines grid-paint-lines-joined" d={joined} />
       </>
     );
-  }, [state.painting, tiling]);
+  }, [melted, state.painting, tiling]);
   // Over the grid lines: they show through as the colour goes, already at
   // the strength the cleared frame draws them.
   const evaporating = useMemo(
     () =>
-      clearings.map(({ id, rows }) => (
+      clearings.map(({ id, rows, melted: meltedClearing }) => (
         <g
           key={id}
           onAnimationEnd={(event) => {
@@ -628,6 +723,30 @@ function GridPaint() {
             }
           }}
         >
+          {meltedClearing && (
+            <defs>
+              <g id={`${clearingIds}-${id}`}>
+                {meltedClearing.shapes.map(([fill, path]) => (
+                  <path key={fill} d={path} fill={fill} />
+                ))}
+              </g>
+            </defs>
+          )}
+          {meltedClearing?.bands.map(({ at, path }, index) => {
+            const band = `${clearingIds}-${id}-${index}`;
+            return (
+              <g
+                key={index}
+                className="grid-paint-evaporate"
+                style={{ "--evaporate-at": at } as React.CSSProperties}
+              >
+                <clipPath id={band}>
+                  <path d={path} />
+                </clipPath>
+                <use href={`#${clearingIds}-${id}`} clipPath={`url(#${band})`} />
+              </g>
+            );
+          })}
           {rows.map(({ at, patches, joints }, index) => (
             <g
               key={index}
@@ -650,9 +769,28 @@ function GridPaint() {
           ))}
         </g>
       )),
-    [clearings],
+    [clearings, clearingIds],
   );
   const hovered = hover ? tiling.cell(hover) : undefined;
+  // Melted, the brush previews the shape the cell would make: its colour's
+  // cells with it added, faint over the paint, where the same colour hides
+  // it and only the change shows.
+  const meltedPreview = useMemo(
+    () =>
+      melted && hover && paint
+        ? meltedPath(
+            tiling,
+            [
+              ...Object.keys(state.painting).filter(
+                (key) => key !== hover && state.painting[key] === paint,
+              ),
+              hover,
+            ],
+            melt,
+          )
+        : null,
+    [melted, melt, hover, paint, state.painting, tiling],
+  );
 
   return (
     <ShowcaseStage align="center">
@@ -680,15 +818,25 @@ function GridPaint() {
             aria-hidden="true"
             focusable="false"
           >
+            {melted && lines}
             {cells}
-            {lines}
+            {shapes}
+            {!melted && lines}
             {evaporating}
-            {hovered && (
-              <polygon
+            {meltedPreview ? (
+              <path
                 className="grid-paint-preview"
-                points={hovered.svgPoints}
+                d={meltedPreview}
                 fill={paint ?? undefined}
               />
+            ) : (
+              hovered && (
+                <polygon
+                  className="grid-paint-preview"
+                  points={hovered.svgPoints}
+                  fill={paint ?? undefined}
+                />
+              )
             )}
             <polygon
               className="grid-paint-cursor"
@@ -718,6 +866,18 @@ function GridPaint() {
               value={state.grid.density}
               onChange={(density) => changeGrid({ ...state.grid, density })}
             />
+            <div className="grid-paint-field">
+              <span className="grid-paint-caption" aria-hidden="true">
+                Melt
+              </span>
+              <Slider
+                label="Melt"
+                value={melt * 100}
+                onChange={(percent) => setMelt(Math.round(percent) / 100)}
+                celebrate={false}
+                readout="end"
+              />
+            </div>
           </fieldset>
 
           <fieldset className="grid-paint-group">

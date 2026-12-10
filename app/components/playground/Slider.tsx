@@ -93,19 +93,26 @@ const nearestDetent = (value: number) =>
 function SliderTick({
   pct,
   fillPct,
+  covered = false,
 }: {
   pct: number;
   fillPct: MotionValue<number>;
+  /** Under the readout, where it stays hidden so the number reads clean. */
+  covered?: boolean;
 }) {
   const opacity = useTransform(fillPct, [pct - 2.4, pct - 0.8], [1, 0]);
   return (
     <motion.span
       className="slider-tick"
       style={{ left: `${pct}%`, opacity }}
+      data-covered={covered || undefined}
       aria-hidden="true"
     />
   );
 }
+
+// A tick keeps this far clear of the readout at the track's end.
+const TICK_CLEARANCE = 6;
 
 interface SliderProps {
   /** Magnetic mode: the fill snaps between 10% detents while you drag. */
@@ -126,13 +133,21 @@ interface SliderProps {
   celebrate?: boolean;
   /** Accessible name for the slider. */
   label?: string;
+  /**
+   * Where the readout sits: riding inside the fill, hopping above the track
+   * when the edge crowds it (the design's), or at the track's far end,
+   * where the fill passes under it, for a slider with a caption right
+   * above it that the hop would land on.
+   */
+  readout?: "fill" | "end";
 }
 
 /**
  * Percentage slider from the Figma design: a bordered track with a ruler of
  * ticks and a gray fill whose leading edge is the handle. Press or drag
  * anywhere to move it — the readout inside the fill counts along, and hops
- * above the track when the edge crowds it. In snap mode the fill moves
+ * above the track when the edge crowds it (or, with `readout="end"`, sits
+ * at the track's far end and lets the fill pass under it). In snap mode the fill moves
  * between 10% detents with a magnetic spring, a soft tick, and a haptic.
  * Landing on 100% tints the bar blue and wakes a braided weave of sparks
  * drifting through the fill until the value drops again.
@@ -144,7 +159,9 @@ function Slider({
   onChange,
   celebrate = true,
   label = "Percentage",
+  readout: placement = "fill",
 }: SliderProps) {
+  const atEnd = placement === "end";
   const startValue = ownerValue ?? defaultValue;
   const trackRef = useRef<HTMLDivElement>(null);
   const readoutRef = useRef<HTMLParagraphElement>(null);
@@ -182,6 +199,9 @@ function Slider({
 
   // Track and readout sizes for the lift math below.
   const sizesRef = useRef({ track: 0, readout: 0, readoutHeight: 0 });
+  // At the end, where the readout starts, in percent of the track: ticks
+  // past it hide.
+  const [readoutStart, setReadoutStart] = useState(100);
 
   // Elastic overdrag: rubber-banded px of stretch past either end. The
   // chrome (border, background, and everything clipped inside) scales from
@@ -202,12 +222,13 @@ function Slider({
   );
   // The readout stays outside the stretching chrome so its glyphs never
   // distort — instead it translates with the material under it: ~1:1 when
-  // the left end is the free end, barely at all when the anchor is there.
+  // its end is the free end, barely at all when the anchor is there.
   const readoutStretchX = useTransform(
     [stretch, stretchOriginX],
     ([v, o]: number[]) => {
       const width = sizesRef.current.track || 1;
-      return ((VALUE_INSET - (o === 1 ? width : 0)) / width) * v;
+      const anchor = atEnd ? width - VALUE_INSET : VALUE_INSET;
+      return ((anchor - (o === 1 ? width : 0)) / width) * v;
     },
   );
 
@@ -219,7 +240,8 @@ function Slider({
   const [lifted, setLifted] = useState(false);
   const updateLift = useCallback(() => {
     const { track, readout: readoutWidth } = sizesRef.current;
-    if (!track || !readoutWidth) return;
+    // At the end the fill passes under the number: it never lifts.
+    if (atEnd || !track || !readoutWidth) return;
     const edge = (fillPct.get() / 100) * track;
     const tail = VALUE_INSET + readoutWidth;
     const next = liftedRef.current ? edge < tail + 22 : edge < tail + 10;
@@ -227,7 +249,7 @@ function Slider({
       liftedRef.current = next;
       setLifted(next);
     }
-  }, [fillPct]);
+  }, [fillPct, atEnd]);
 
   useMotionValueEvent(fillPct, "change", updateLift);
 
@@ -267,6 +289,13 @@ function Slider({
         readout: readoutEl.offsetWidth,
         readoutHeight: readoutEl.offsetHeight,
       };
+      if (track.clientWidth) {
+        setReadoutStart(
+          ((track.clientWidth - VALUE_INSET - readoutEl.offsetWidth - TICK_CLEARANCE) /
+            track.clientWidth) *
+            100,
+        );
+      }
       updateLift();
     };
     measure();
@@ -573,6 +602,7 @@ function Slider({
       aria-valuetext={`${Math.round(value)}%`}
       data-dragging={dragging || undefined}
       data-maxed={maxed || undefined}
+      data-readout={placement}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={endDrag}
@@ -599,7 +629,12 @@ function Slider({
             rounding. */}
         <div className="slider-surface">
           {TICKS.map((tick) => (
-            <SliderTick key={tick} pct={tick} fillPct={fillPct} />
+            <SliderTick
+              key={tick}
+              pct={tick}
+              fillPct={fillPct}
+              covered={atEnd && tick >= readoutStart}
+            />
           ))}
           <motion.div
             className="slider-fill"
