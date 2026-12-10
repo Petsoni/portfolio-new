@@ -38,6 +38,11 @@ const SQUARE_UP_BELOW = 0.12;
 const FULL_TURN = 2 * Math.PI;
 /** An angle as the same turn within half a turn of none. */
 const withinTurn = (angle: number) => angle - FULL_TURN * Math.round(angle / FULL_TURN);
+// Below this, in radians, the board faces the way it started.
+const FACING_START = 1e-6;
+/** Whether a turn faces any other way than the board's first. */
+const turnedFromStart = (angle: number) =>
+  Math.abs(withinTurn(angle - TURN_START)) > FACING_START;
 // While the relief rises, it sweeps from the back of the board to the
 // front: the frontmost blocks trail by this share of what is left to rise.
 // Settled, at any relief, every block stands at the same share.
@@ -123,6 +128,9 @@ export function useGridRelief(input: ReliefInput) {
   const turnNow = useMotionValue(TURN_START);
   const turnTarget = useRef(TURN_START);
   const reliefTarget = useRef(0);
+  // Whether the board has been turned from its first angle, for the button
+  // that turns it back.
+  const [turned, setTurned] = useState(false);
   const latest = useRef(input);
   latest.current = input;
   const theme = useRef<Theme | null>(null);
@@ -308,6 +316,13 @@ export function useGridRelief(input: ReliefInput) {
   useMotionValueEvent(reliefNow, "change", (value) => {
     const visible = value > SHOWN_FROM;
     setShown(visible);
+    // Laid flat, the board forgets its turn: raised again, it starts from
+    // its first angle. Flat, any turn draws the same, so the jump is unseen.
+    if (!visible && reliefTarget.current === 0 && turnedFromStart(turnTarget.current)) {
+      turnTarget.current = TURN_START;
+      turnNow.jump(TURN_START);
+      setTurned(false);
+    }
     requestDraw();
   });
   useMotionValueEvent(turnNow, "change", requestDraw);
@@ -379,8 +394,22 @@ export function useGridRelief(input: ReliefInput) {
         turnNow.jump(turnNow.get() - FULL_TURN);
       }
       turnTarget.current = target;
+      setTurned(turnedFromStart(target));
       if (reducedMotion) turnNow.jump(target);
       else animate(turnNow, target, spring());
+    },
+    /** Whether the board is turned from its first angle. */
+    turned,
+    /**
+     * Turns the board back to its first angle, the shortest way: first to
+     * the same angle counted nearest the start (unseen), then round.
+     */
+    resetTurn: () => {
+      turnNow.jump(TURN_START + withinTurn(turnNow.get() - TURN_START));
+      turnTarget.current = TURN_START;
+      setTurned(false);
+      if (reducedMotion) turnNow.jump(TURN_START);
+      else animate(turnNow, TURN_START, spring());
     },
     /** Quarter turns the board is turned, for arrow keys to follow it. */
     quarterTurns: () => Math.round(turnTarget.current / (Math.PI / 2)),

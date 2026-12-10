@@ -364,6 +364,13 @@ $seam-width: 1px;
   margin-inline-end: calc((#{$icon-size} - var(--icon-button-size)) / 2);
 }
 
+// The controls by a section's title, spaced like the settings row's.
+.grid-paint-section-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
 // Section titles at body size: set apart by weight and color.
 .grid-paint-legend {
   font-size: var(--text-body);

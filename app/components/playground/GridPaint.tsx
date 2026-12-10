@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useId, useMemo, useReducer, useRef, useState } from "react";
-import { Download, Plus, RotateCw, Trash2, Undo2 } from "lucide-react";
+import { Compass, Download, Plus, RotateCw, Trash2, Undo2 } from "lucide-react";
 import { useReducedMotion } from "motion/react";
 import { Button, IconButton } from "./Button";
 import BackLink from "@/app/components/BackLink";
@@ -44,6 +44,7 @@ import {
   playSwatch,
   playTool,
   playTurn,
+  playTurnBack,
   playUndo,
   reliefStep,
   type PaintVoice,
@@ -1270,17 +1271,31 @@ function GridPaint() {
         <Section
           title="Relief"
           action={
-            <IconButton
-              variant="ghost"
-              icon={RotateCw}
-              aria-label="Turn the board"
-              disabled={!relief.relief}
-              data-sound="none"
-              onClick={() => {
-                playTurn();
-                relief.turn();
-              }}
-            />
+            <div className="grid-paint-section-tools">
+              <IconButton
+                variant="ghost"
+                icon={Compass}
+                aria-label="Turn the board back"
+                disabled={!relief.relief || !relief.turned}
+                data-sound="none"
+                onClick={(event) => {
+                  handOffFocus(event.currentTarget);
+                  playTurnBack();
+                  relief.resetTurn();
+                }}
+              />
+              <IconButton
+                variant="ghost"
+                icon={RotateCw}
+                aria-label="Turn the board"
+                disabled={!relief.relief}
+                data-sound="none"
+                onClick={() => {
+                  playTurn();
+                  relief.turn();
+                }}
+              />
+            </div>
           }
         >
           <Slider

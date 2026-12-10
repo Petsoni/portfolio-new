@@ -13,7 +13,7 @@
 // ---------------------------------------------------------------------------
 
 import { defineSound, type SoundDefinition } from "@web-kits/audio";
-import { save, slide, undo, whoosh } from "@/.web-kits/core";
+import { save, slide, slideDown, undo, whoosh } from "@/.web-kits/core";
 import { isSoundEnabled } from "@/app/sound-preference";
 import { FRAME, type Point, type Shape } from "./grid-geometry";
 
@@ -217,8 +217,10 @@ export function playRelief(step: number) {
 }
 
 // Turning the board slides it round: the Core patch's slide, a sweep of
-// filtered noise.
+// filtered noise rising. Turning it back home is its slide-down, the same
+// sweep falling.
 export const playTurn = play(slide);
+export const playTurnBack = play(slideDown);
 
 export const playUndo = play(undo);
 export const playClear = play(whoosh);
