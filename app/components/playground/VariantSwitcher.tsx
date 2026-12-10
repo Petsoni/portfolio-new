@@ -20,6 +20,11 @@ interface VariantSwitcherProps<T extends string> {
   options: VariantSwitcherOption<T>[];
   value: T;
   onChange: (value: T) => void;
+  /**
+   * The click sound, as a data-sound name: "none" for an owner that plays
+   * its own for each change. The selection tick by default.
+   */
+  sound?: string;
 }
 
 /**
@@ -38,6 +43,7 @@ function VariantSwitcher<T extends string>({
   options,
   value,
   onChange,
+  sound = "focus",
 }: VariantSwitcherProps<T>) {
   const groupRef = useRef<HTMLDivElement>(null);
 
@@ -92,7 +98,7 @@ function VariantSwitcher<T extends string>({
             aria-checked={active}
             tabIndex={active ? 0 : -1}
             className="variant-switcher-option"
-            data-sound="focus"
+            data-sound={sound}
             data-haptic="selection"
             onClick={() => onChange(option.value)}
           >

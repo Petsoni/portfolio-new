@@ -65,6 +65,12 @@
   // Centered on its 10% station; the component drives only the opacity.
   transform: translate(-50%, -50%);
   pointer-events: none;
+
+  // Under a readout at the track's end: out of the way of the number.
+  // Hidden apart from the opacity, which the fill's edge drives.
+  &[data-covered] {
+    visibility: hidden;
+  }
 }
 
 .slider-fill {
@@ -153,6 +159,12 @@
   // At 100% the number sits inside the tinted fill and blues with it.
   .slider[data-maxed] & {
     color: var(--accent-ink);
+  }
+
+  // At the track's far end, as far in from the right as from the left.
+  .slider[data-readout="end"] & {
+    left: auto;
+    right: 10px; // VALUE_INSET — keep in sync with Slider.tsx
   }
 }
 

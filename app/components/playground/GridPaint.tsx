@@ -1,9 +1,15 @@
 "use client";
 
 import React, { useEffect, useId, useMemo, useReducer, useRef, useState } from "react";
-import { Download, Plus, Trash2, Undo2 } from "lucide-react";
-import { Button } from "./Button";
-import ShowcaseStage from "./ShowcaseStage";
+import { Compass, Download, Plus, RotateCw, Trash2, Undo2 } from "lucide-react";
+import { useReducedMotion } from "motion/react";
+import { Button, IconButton } from "./Button";
+import BackLink from "@/app/components/BackLink";
+import SoundToggle from "@/app/components/SoundToggle";
+import ThemeToggle from "@/app/components/ThemeToggle";
+import { playgroundItems } from "@/lib/playground";
+import { sourceUrl } from "@/lib/profile";
+import Slider from "./Slider";
 import VariantSwitcher from "./VariantSwitcher";
 import {
   FRAME,
@@ -12,14 +18,37 @@ import {
   cursorCell,
   getTiling,
   inFrame,
+  meltedCell,
+  meltedPath,
+  meltJoints,
   moveCursor,
   resample,
   shapeGlyph,
+  type Joint,
   type Painting,
   type Point,
   type Shape,
   type Tiling,
 } from "./grid-geometry";
+import { useGridRelief } from "./useGridRelief";
+import {
+  meltStep,
+  playClear,
+  playDensity,
+  playDownload,
+  playErase,
+  playMelt,
+  playPaint,
+  playRelief,
+  playShape,
+  playSwatch,
+  playTool,
+  playTurn,
+  playTurnBack,
+  playUndo,
+  reliefStep,
+  type PaintVoice,
+} from "./grid-paint-sounds";
 import "./GridPaint.scss";
 
 type Density = "coarse" | "medium" | "fine";
@@ -97,6 +126,9 @@ type SwatchId = (typeof SWATCHES)[number]["id"] | "custom";
 type Palette = Record<SwatchId, string>;
 
 const paintToken = (id: SwatchId) => `--paint-${id}`;
+
+const item = playgroundItems.find((entry) => entry.id === "grid-paint")!;
+const source = sourceUrl("app/components/playground/GridPaint.tsx");
 
 /**
  * The swatch tokens as #rrggbb: what a cell is painted with, what the PNG
@@ -227,6 +259,101 @@ const INITIAL_STATE: State = {
   strokeBase: null,
 };
 
+// --- Melt: each colour's cells as one soft shape. -------------------------
+
+/**
+ * A painting melted, in the pieces it draws with: each cell's lone shape,
+ * over the joints where cells of a colour meet.
+ */
+interface Melted {
+  joints: Joint[];
+  cells: [fill: string, path: string][];
+}
+
+function meltedOf(tiling: Tiling, painting: Painting, melt: number): Melted {
+  return {
+    joints: meltJoints(tiling, painting, melt),
+    cells: Object.entries(painting).flatMap(([key, fill]) => {
+      const cell = tiling.cell(key);
+      return cell ? [[fill, meltedCell(tiling, cell, melt)] as [string, string]] : [];
+    }),
+  };
+}
+
+/**
+ * Melted pieces in the order they draw: every colour's fillets first, so
+ * one reaching into another colour's corner shows only where that colour
+ * has none, then the joints' fills, then the cells.
+ */
+function meltedLayers({ joints, cells }: Melted): [fill: string, path: string][] {
+  return [
+    ...joints.flatMap(({ color, fillet }) =>
+      fillet ? [[color, fillet] as [string, string]] : [],
+    ),
+    ...joints.map(({ color, fill }) => [color, fill] as [string, string]),
+    ...cells,
+  ];
+}
+
+/**
+ * The joints on the frame, and how they got there. Paint that lands grows
+ * the joints it makes; paint rubbed off takes its joints with it at once,
+ * as a melted shape splits in one go.
+ */
+interface JointsShown {
+  /** The painting's joints, as last drawn. */
+  joints: Joint[];
+  gridId: string;
+  /**
+   * A joint a cell joined, so a bigger one replaced it (its run of cells
+   * grew): held under the new one until that has grown in over it.
+   */
+  held: { joint: Joint; under: string }[];
+  /**
+   * A joint that replaced a bigger one, a cell having left its run: there
+   * at once, as the shape it is left with.
+   */
+  sudden: Set<string>;
+}
+
+// A joint's key is "colour|vertex|cells": where it is, and what it joins.
+const siteOf = ({ key }: Joint) => key.slice(0, key.lastIndexOf("|"));
+const cellsOf = ({ key }: Joint) => key.slice(key.lastIndexOf("|") + 1).split(" ");
+const within = (inner: Joint, outer: Joint) => {
+  const cells = new Set(cellsOf(outer));
+  return siteOf(inner) === siteOf(outer) && cellsOf(inner).every((key) => cells.has(key));
+};
+
+function nextJointsShown(
+  shown: JointsShown,
+  joints: Joint[],
+  gridId: string,
+  animate: boolean,
+): JointsShown {
+  if (!animate || gridId !== shown.gridId) {
+    return { joints, gridId, held: [], sudden: new Set() };
+  }
+  const present = new Set(joints.map(({ key }) => key));
+  const before = new Set(shown.joints.map(({ key }) => key));
+  const added = joints.filter(({ key }) => !before.has(key));
+  // Held joints stay only while what they're held under is still coming in.
+  const held = shown.held.filter(
+    ({ joint, under }) => present.has(under) && !present.has(joint.key),
+  );
+  const sudden = new Set([...shown.sudden].filter((key) => present.has(key)));
+  for (const old of shown.joints) {
+    if (present.has(old.key)) continue;
+    const grown = added.find((joint) => within(old, joint));
+    if (grown) {
+      held.push({ joint: old, under: grown.key });
+      continue;
+    }
+    const shrunk = added.find((joint) => within(joint, old));
+    if (shrunk) sudden.add(shrunk.key);
+  }
+  return { joints, gridId, held, sudden };
+}
+
 // --- Clearing: the paint evaporates. --------------------------------------
 
 /** A cleared picture, drawn evaporating until its last colour is gone. */
@@ -243,9 +370,25 @@ interface Clearing {
    * frame, so the sweep travels at one speed at every density.
    */
   rows: { at: number; patches: [fill: string, path: string][]; joints: string }[];
+  /**
+   * Melted, the picture is soft shapes rather than cells: it is drawn
+   * once, as `shapes`, and each band shows the part of it over one
+   * row of cells, on that row's beat. The colour fades where it is, since
+   * a band rising would tear the shape at its edges. `rows` is then empty.
+   */
+  melted?: {
+    shapes: [fill: string, path: string][];
+    bands: { at: number; path: string }[];
+  };
 }
 
-function clearingOf(id: number, tiling: Tiling, painting: Painting): Clearing {
+function clearingOf(
+  id: number,
+  tiling: Tiling,
+  painting: Painting,
+  melt: number,
+): Clearing {
+  if (melt) return meltedClearingOf(id, tiling, painting, melt);
   const rows = cellRows(tiling)
     .map((row) => row.filter((cell) => painting[cell.key]))
     .filter((row) => row.length);
@@ -277,6 +420,39 @@ function clearingOf(id: number, tiling: Tiling, painting: Painting): Clearing {
   };
 }
 
+function meltedClearingOf(
+  id: number,
+  tiling: Tiling,
+  painting: Painting,
+  melt: number,
+): Clearing {
+  // A melted shape reaches past its cells by at most a corner's cut, so
+  // the rows it covers are those within that of a painted cell.
+  const reach = (melt * tiling.side) / 2;
+  const ys = Object.keys(painting).flatMap(
+    (key) => tiling.cell(key)?.points.map(([, y]) => y) ?? [],
+  );
+  const low = Math.min(...ys) - reach;
+  const high = Math.max(...ys) + reach;
+  const rows = cellRows(tiling).filter((row) => {
+    const rowYs = row.flatMap((cell) => cell.points.map(([, y]) => y));
+    return Math.min(...rowYs) < high && Math.max(...rowYs) > low;
+  });
+  const top = rows[0]?.[0].center[1] ?? 0;
+  return {
+    id,
+    painting,
+    rows: [],
+    melted: {
+      shapes: meltedLayers(meltedOf(tiling, painting, melt)),
+      bands: rows.map((row) => ({
+        at: (row[0].center[1] - top) / FRAME,
+        path: row.map(cellPath).join(""),
+      })),
+    },
+  };
+}
+
 // --- Input. ---------------------------------------------------------------
 
 // PointerEvent.button: the primary button paints with the tool; the
@@ -302,7 +478,13 @@ const EXPORT_SEAM = 1;
 // returns. FileSaver.js waits this long too.
 const REVOKE_AFTER_MS = 40_000;
 
-function downloadPng(tiling: Tiling, painting: Painting) {
+function downloadPng(
+  tiling: Tiling,
+  painting: Painting,
+  melt: number,
+  /** Draws the picture instead, at the export's scale: the relief view. */
+  drawInstead?: (context: CanvasRenderingContext2D, scale: number) => void,
+) {
   const canvas = document.createElement("canvas");
   canvas.width = FRAME * EXPORT_SCALE;
   canvas.height = FRAME * EXPORT_SCALE;
@@ -311,18 +493,32 @@ function downloadPng(tiling: Tiling, painting: Painting) {
   context.scale(EXPORT_SCALE, EXPORT_SCALE);
   context.lineJoin = "round";
   context.lineWidth = EXPORT_SEAM;
-  for (const [key, color] of Object.entries(painting)) {
-    const cell = tiling.cell(key);
-    if (!cell) continue;
-    context.beginPath();
-    cell.points.forEach(([x, y], index) =>
-      index ? context.lineTo(x, y) : context.moveTo(x, y),
-    );
-    context.closePath();
-    context.fillStyle = color;
-    context.strokeStyle = color;
-    context.fill();
-    context.stroke();
+  if (drawInstead) {
+    drawInstead(context, EXPORT_SCALE);
+  } else if (melt) {
+    // The pieces in the order the frame draws them, stroked like the
+    // cells; a canvas path takes the SVG path as it is.
+    for (const [color, path] of meltedLayers(meltedOf(tiling, painting, melt))) {
+      const shape = new Path2D(path);
+      context.fillStyle = color;
+      context.strokeStyle = color;
+      context.fill(shape);
+      context.stroke(shape);
+    }
+  } else {
+    for (const [key, color] of Object.entries(painting)) {
+      const cell = tiling.cell(key);
+      if (!cell) continue;
+      context.beginPath();
+      cell.points.forEach(([x, y], index) =>
+        index ? context.lineTo(x, y) : context.moveTo(x, y),
+      );
+      context.closePath();
+      context.fillStyle = color;
+      context.strokeStyle = color;
+      context.fill();
+      context.stroke();
+    }
   }
   canvas.toBlob((blob) => {
     if (!blob) return;
@@ -338,7 +534,9 @@ function downloadPng(tiling: Tiling, painting: Painting) {
 /**
  * Grid Paint: a frame tiled in squares, hexagons, triangles or diamonds,
  * painted a cell at a time by dragging across it, with the grid, the
- * paint and the tools in a panel on its right.
+ * paint and the tools in a panel on its right. Melt draws each colour's
+ * cells as one soft shape: outer corners round off, inner ones fill in,
+ * and a lone cell becomes a dot.
  */
 function GridPaint() {
   const [state, dispatch] = useReducer(reducer, INITIAL_STATE);
@@ -353,6 +551,17 @@ function GridPaint() {
   const [announcement, setAnnouncement] = useState("");
   const [clearings, setClearings] = useState<Clearing[]>([]);
   const clearCount = useRef(0);
+  // How far each colour's cells melt into one shape: 0 is sharp cells, 1
+  // cuts every corner back half a side.
+  const [melt, setMelt] = useState(0);
+  const melted = melt > 0;
+  // The melt's last tenth, so the slider drips once as it passes each.
+  const meltTenth = useRef(0);
+  // The relief's, so it knocks once as it passes each.
+  const reliefTenth = useRef(0);
+  // Whether the frame has keyboard focus, for the relief to draw the cursor.
+  const [keyboardFocus, setKeyboardFocus] = useState(false);
+  const reducedMotion = useReducedMotion();
 
   const frameRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -363,7 +572,11 @@ function GridPaint() {
     last: Point;
   } | null>(null);
   const hintId = useId();
+  const titleId = useId();
   const swatchName = useId();
+  // A melted clearing's shapes and bands are referenced by id; React's ids
+  // carry characters a url(#…) reference would have to escape.
+  const clearingIds = `grid-paint-clearing-${useId().replace(/[^\w-]/g, "")}`;
 
   const tiling = tilingOf(state.grid);
   const empty = isEmpty(state.painting);
@@ -385,6 +598,25 @@ function GridPaint() {
   const cursorPoint =
     cursor ?? tiling.cell(tiling.hit(FRAME / 2, FRAME / 2))!.anchor;
   const cursorKey = cursorCell(tiling, cursorPoint);
+
+  // Relief: each colour at its own height, on a board that tips and turns.
+  const heightOrder = useMemo(
+    () => (palette ? [...SWATCHES.map(({ id }) => palette[id]), palette.custom] : []),
+    [palette],
+  );
+  const relief = useGridRelief({
+    frame: frameRef,
+    tiling,
+    painting: state.painting,
+    melt,
+    order: heightOrder,
+    hover,
+    paint,
+    cursor: cursorKey,
+    showCursor: keyboardFocus,
+  });
+  // How paint sounds landing: as a block in relief, else wet or crisp.
+  const voice: PaintVoice = relief.shown ? "knock" : melted ? "bloop" : "stamp";
 
   const describe = (point: Point, painted: boolean) => {
     const column = Math.floor(Math.max(0, point[0]) / tiling.step[0]) + 1;
@@ -414,6 +646,19 @@ function GridPaint() {
     }
   };
 
+  // A stroke sounds once for the cells it actually changes, at the last of
+  // them: paint lands as a note, the eraser scrubs.
+  const soundStroke = (keys: string[], color: string | null) => {
+    const changed = keys.filter((key) =>
+      color ? state.painting[key] !== color : key in state.painting,
+    );
+    const last = changed.at(-1);
+    if (!last) return;
+    const at = tiling.cell(last)!.center;
+    if (color) playPaint(at, voice, relief.heightShare(color));
+    else playErase(at);
+  };
+
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (stroke.current || !palette) return;
     const erases =
@@ -427,10 +672,13 @@ function GridPaint() {
     const strokeColor = erases ? null : paint;
     stroke.current = { id: event.pointerId, color: strokeColor, last: point };
     setHover(null);
-    if (inFrame(...point)) setCursor(tiling.cell(tiling.hit(...point))!.anchor);
 
     const keys = new Set<string>();
-    cellsAlong(point, point, keys);
+    if (relief.shown) relief.cellsAlong(point, point, keys);
+    else cellsAlong(point, point, keys);
+    const first = keys.values().next().value;
+    if (first) setCursor(tiling.cell(first)!.anchor);
+    soundStroke([...keys], strokeColor);
     dispatch({ type: "stroke-start" });
     dispatch({ type: "stroke", keys: [...keys], color: strokeColor });
   };
@@ -444,17 +692,20 @@ function GridPaint() {
       const keys = new Set<string>();
       for (const sample of samples.length ? samples : [event.nativeEvent]) {
         const point = toFrame(sample);
-        cellsAlong(active.last, point, keys);
+        if (relief.shown) relief.cellsAlong(active.last, point, keys);
+        else cellsAlong(active.last, point, keys);
         active.last = point;
       }
       if (keys.size) {
+        soundStroke([...keys], active.color);
         dispatch({ type: "stroke", keys: [...keys], color: active.color });
       }
       return;
     }
     if (event.pointerType === "touch") return;
     const point = toFrame(event);
-    setHover(inFrame(...point) ? tiling.hit(...point) : null);
+    if (relief.shown) setHover(relief.pick(point));
+    else setHover(inFrame(...point) ? tiling.hit(...point) : null);
   };
 
   const endStroke = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -467,20 +718,29 @@ function GridPaint() {
 
   const applyAt = (point: Point) => {
     if (!palette) return;
+    const keys = [cursorCell(tiling, point)];
+    soundStroke(keys, paint);
     dispatch({ type: "stroke-start" });
-    dispatch({
-      type: "stroke",
-      keys: [cursorCell(tiling, point)],
-      color: paint,
-    });
+    dispatch({ type: "stroke", keys, color: paint });
     dispatch({ type: "stroke-end" });
   };
 
   const onFrameKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    // A key pressed in a frame focused by the mouse turns its focus into
+    // keyboard focus: the relief draws its cursor from then on, as the
+    // flat frame's :focus-visible does.
+    setKeyboardFocus(event.currentTarget.matches(":focus-visible"));
     if (event.metaKey || event.ctrlKey || event.altKey) return;
-    const direction = ARROWS[event.key];
-    if (direction) {
+    const arrow = ARROWS[event.key];
+    if (arrow) {
       event.preventDefault();
+      // In relief the arrows go the way the turned board shows: each
+      // quarter turn of the board turns them back a quarter.
+      let direction = arrow;
+      const quarters = relief.shown ? ((relief.quarterTurns() % 4) + 4) % 4 : 0;
+      for (let turn = 0; turn < quarters; turn++) {
+        direction = [direction[1], -direction[0]];
+      }
       const next = moveCursor(tiling, cursorPoint, direction);
       setCursor(next);
       if (event.shiftKey) applyAt(next);
@@ -505,10 +765,16 @@ function GridPaint() {
     if (cursor) setCursor(next.cell(cursorCell(next, cursor))!.anchor);
     // The grid swaps at once, and colour drawn on the old one goes with it.
     setClearings((current) => (current.length ? [] : current));
+    if (grid.shape !== state.grid.shape) playShape(grid.shape);
+    if (grid.density !== state.grid.density) playDensity(grid.density);
     dispatch({ type: "grid", grid });
   };
 
   const pick = (id: SwatchId) => {
+    if (id !== swatch) {
+      const index = SWATCHES.findIndex((entry) => entry.id === id);
+      playSwatch(index < 0 ? SWATCHES.length : index);
+    }
     setSwatch(id);
     // Picking a color means painting with it.
     setTool("brush");
@@ -530,6 +796,8 @@ function GridPaint() {
     setClearings((current) =>
       current.filter((clearing) => clearing.painting !== previous.painting),
     );
+    relief.stopSinking();
+    playUndo();
     dispatch({ type: "undo" });
     setAnnouncement("Undone");
   };
@@ -541,18 +809,32 @@ function GridPaint() {
 
   const onClear = (event: React.MouseEvent<HTMLButtonElement>) => {
     handOffFocus(event.currentTarget);
-    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      const clearing = clearingOf(++clearCount.current, tiling, state.painting);
-      if (clearing.rows.length) {
+    if (relief.shown) {
+      relief.sink(state.painting);
+    } else if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const clearing = clearingOf(
+        ++clearCount.current,
+        tiling,
+        state.painting,
+        melt,
+      );
+      if (clearing.rows.length || clearing.melted?.bands.length) {
         setClearings((current) => [...current, clearing]);
       }
     }
+    playClear();
     dispatch({ type: "clear" });
     setAnnouncement("Frame cleared");
   };
 
   const onDownload = () => {
-    downloadPng(tiling, state.painting);
+    playDownload();
+    downloadPng(
+      tiling,
+      state.painting,
+      melt,
+      relief.shown ? relief.drawExport : undefined,
+    );
     setAnnouncement(`Downloading ${EXPORT_NAME}`);
   };
 
@@ -573,7 +855,9 @@ function GridPaint() {
 
   // The painted cells and the grid lines only redraw when they change, not
   // on every hover. The cells' group is keyed by grid, so a picture moved
-  // into another grid lands afresh.
+  // into another grid lands afresh. Melted, a cell is the same element
+  // drawn as its lone shape: a new one lands as a dot, and sliding the melt
+  // back to 0 lands none again.
   const gridId = `${state.grid.shape}-${state.grid.density}`;
   const cells = useMemo(
     () => (
@@ -581,21 +865,92 @@ function GridPaint() {
         {Object.entries(state.painting).map(([key, fill]) => {
           const cell = tiling.cell(key);
           return cell ? (
-            <polygon
+            <path
               key={key}
               className="grid-paint-cell"
-              points={cell.svgPoints}
+              d={melt ? meltedCell(tiling, cell, melt) : cellPath(cell)}
               fill={fill}
+              stroke={melt ? fill : undefined}
             />
           ) : null;
         })}
       </g>
     ),
-    [gridId, state.painting, tiling],
+    [gridId, melt, state.painting, tiling],
   );
+
+  // Melted, the joints where cells of a colour meet, each growing in from
+  // where its cells touch (see nextJointsShown). Not when the picture moved
+  // to another grid, or with motion reduced: then they're simply there.
+  const joints = useMemo(
+    () => (melted ? meltJoints(tiling, state.painting, melt) : []),
+    [melted, melt, state.painting, tiling],
+  );
+  const [shown, setShown] = useState<JointsShown>({
+    joints,
+    gridId,
+    held: [],
+    sudden: new Set(),
+  });
+  if (shown.joints !== joints) {
+    setShown(nextJointsShown(shown, joints, gridId, !reducedMotion));
+  }
+  // A joint grown in releases the ones held under it.
+  const grownIn = (key: string) =>
+    setShown((current) => ({
+      ...current,
+      held: current.held.filter(({ under }) => under !== key),
+    }));
+  const jointLayers = useMemo(() => {
+    // In one order by name, so a joint keeps its place in the DOM, and its
+    // transition runs on, whatever comes and goes round it.
+    const all = [
+      ...joints.map((joint) => ({ joint, held: false })),
+      ...shown.held.map(({ joint }) => ({ joint, held: true })),
+    ].sort((a, b) => (a.joint.key < b.joint.key ? -1 : 1));
+    const piece = (
+      { joint, held }: (typeof all)[number],
+      path: string,
+      grows: boolean,
+    ) => (
+      <path
+        key={joint.key}
+        className="grid-paint-joint"
+        d={path}
+        fill={joint.color}
+        stroke={joint.color}
+        data-at-vertex={cellsOf(joint).length > 2 || undefined}
+        data-sudden={shown.sudden.has(joint.key) || undefined}
+        style={{ transformOrigin: `${joint.origin[0]}px ${joint.origin[1]}px` }}
+        onTransitionEnd={
+          grows && !held
+            ? (event) => {
+                if (event.propertyName === "transform") grownIn(joint.key);
+              }
+            : undefined
+        }
+      />
+    );
+    return {
+      fillets: all.flatMap((entry) =>
+        entry.joint.fillet ? [piece(entry, entry.joint.fillet, false)] : [],
+      ),
+      fills: all.map((entry) => piece(entry, entry.joint.fill, true)),
+    };
+  }, [joints, shown.held, shown.sudden]);
   // A line between two painted cells is drawn fainter than one with a bare
   // cell beside it, so a painted patch reads as one.
   const lines = useMemo(() => {
+    // Melted, the lines go under the paint whole, so a shape reads as one
+    // piece.
+    if (melted) {
+      return (
+        <path
+          className="grid-paint-lines"
+          d={tiling.edges.map(({ path }) => path).join("")}
+        />
+      );
+    }
     let open = "";
     let joined = "";
     for (const { path, cells: sides } of tiling.edges) {
@@ -611,12 +966,12 @@ function GridPaint() {
         <path className="grid-paint-lines grid-paint-lines-joined" d={joined} />
       </>
     );
-  }, [state.painting, tiling]);
+  }, [melted, state.painting, tiling]);
   // Over the grid lines: they show through as the colour goes, already at
   // the strength the cleared frame draws them.
   const evaporating = useMemo(
     () =>
-      clearings.map(({ id, rows }) => (
+      clearings.map(({ id, rows, melted: meltedClearing }) => (
         <g
           key={id}
           onAnimationEnd={(event) => {
@@ -628,6 +983,36 @@ function GridPaint() {
             }
           }}
         >
+          {meltedClearing && (
+            <defs>
+              <g id={`${clearingIds}-${id}`}>
+                {meltedClearing.shapes.map(([fill, path], index) => (
+                  <path
+                    key={index}
+                    className="grid-paint-seam"
+                    d={path}
+                    fill={fill}
+                    stroke={fill}
+                  />
+                ))}
+              </g>
+            </defs>
+          )}
+          {meltedClearing?.bands.map(({ at, path }, index) => {
+            const band = `${clearingIds}-${id}-${index}`;
+            return (
+              <g
+                key={index}
+                className="grid-paint-evaporate"
+                style={{ "--evaporate-at": at } as React.CSSProperties}
+              >
+                <clipPath id={band}>
+                  <path d={path} />
+                </clipPath>
+                <use href={`#${clearingIds}-${id}`} clipPath={`url(#${band})`} />
+              </g>
+            );
+          })}
           {rows.map(({ at, patches, joints }, index) => (
             <g
               key={index}
@@ -650,167 +1035,348 @@ function GridPaint() {
           ))}
         </g>
       )),
-    [clearings],
+    [clearings, clearingIds],
   );
   const hovered = hover ? tiling.cell(hover) : undefined;
+  // Melted, the brush previews the shape the cell would make: its colour's
+  // cells with it added, faint over the paint, where the same colour hides
+  // it and only the change shows.
+  const meltedPreview = useMemo(
+    () =>
+      melted && hover && paint
+        ? meltedPath(
+            tiling,
+            [
+              ...Object.keys(state.painting).filter(
+                (key) => key !== hover && state.painting[key] === paint,
+              ),
+              hover,
+            ],
+            melt,
+          )
+        : null,
+    [melted, melt, hover, paint, state.painting, tiling],
+  );
 
   return (
-    <ShowcaseStage align="center">
-      <div className="grid-paint" onKeyDown={onKeyDown}>
-        <div
-          ref={frameRef}
-          className="grid-paint-frame"
-          role="application"
-          aria-label="Paint frame"
-          aria-describedby={hintId}
-          tabIndex={0}
-          data-tool={tool}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={endStroke}
-          onPointerCancel={endStroke}
-          onLostPointerCapture={endStroke}
-          onPointerLeave={() => setHover(null)}
-          onContextMenu={(event) => event.preventDefault()}
-          onKeyDown={onFrameKeyDown}
-        >
-          <svg
-            ref={svgRef}
-            viewBox={`0 0 ${FRAME} ${FRAME}`}
-            aria-hidden="true"
-            focusable="false"
-          >
-            {cells}
-            {lines}
-            {evaporating}
-            {hovered && (
-              <polygon
-                className="grid-paint-preview"
-                points={hovered.svgPoints}
-                fill={paint ?? undefined}
-              />
-            )}
-            <polygon
-              className="grid-paint-cursor"
-              points={tiling.cell(cursorKey)!.svgPoints}
-            />
-          </svg>
-        </div>
-        <p id={hintId} className="sr-only">
-          Drag to paint; drag with the right button to erase. With the
-          keyboard, the arrow keys move the cursor, Space or Enter paints the
-          cell under it, Shift with an arrow paints as it moves, and Command
-          or Control Z undoes.
+    <div className="grid-paint" onKeyDown={onKeyDown}>
+      {/* --- About: what the board is. --- */}
+      <aside
+        className="grid-paint-panel enter"
+        style={{ "--i": 1 } as React.CSSProperties}
+        aria-labelledby={titleId}
+      >
+        <header className="grid-paint-heading">
+          <BackLink href="/#playground" />
+          <h1 id={titleId} className="grid-paint-title">
+            {item.name}
+          </h1>
+          <p className="grid-paint-subtitle">{item.meta}</p>
+        </header>
+        <p className="grid-paint-about">
+          A paint frame on a grid. Drag across it and every cell you cross
+          fills with color. Pick the cell shape and density, or mix your own
+          color; switch grids mid-picture and the painting moves into the new
+          cells. Melt joins each color&rsquo;s cells into one soft shape, and
+          Relief raises the colors into a landscape you can turn.
         </p>
+        {source && (
+          <p className="grid-paint-source">
+            <a href={source} target="_blank" rel="noreferrer" data-sound="swoosh">
+              View source
+            </a>
+          </p>
+        )}
+      </aside>
 
-        <div className="grid-paint-panel">
-          <fieldset className="grid-paint-group">
-            <legend className="grid-paint-legend">Grid</legend>
-            <VariantSwitcher
-              label="Cell shape"
-              options={SHAPE_OPTIONS}
-              value={state.grid.shape}
-              onChange={(shape) => changeGrid({ ...state.grid, shape })}
-            />
-            <VariantSwitcher
-              label="Density"
-              options={DENSITY_OPTIONS}
-              value={state.grid.density}
-              onChange={(density) => changeGrid({ ...state.grid, density })}
-            />
-          </fieldset>
-
-          <fieldset className="grid-paint-group">
-            <legend className="grid-paint-legend">Paint</legend>
-            <VariantSwitcher
-              label="Tool"
-              options={TOOL_OPTIONS}
-              value={tool}
-              onChange={setTool}
-            />
-            <fieldset className="grid-paint-swatches">
-              <legend className="sr-only">Color</legend>
-              {SWATCHES.map(({ id, label }) => (
-                <label key={id} className="grid-paint-swatch">
-                  <input
-                    type="radio"
-                    name={swatchName}
-                    value={id}
-                    checked={swatch === id}
-                    onChange={() => pick(id)}
-                    className="grid-paint-swatch-input"
-                  />
-                  <span
-                    className="grid-paint-swatch-dot"
-                    style={{ background: `var(${paintToken(id)})` }}
-                  />
-                  <span className="sr-only">{label}</span>
-                </label>
-              ))}
-              <label
-                className="grid-paint-swatch"
-                data-selected={swatch === "custom" || undefined}
+      {/* --- The board. --- */}
+      <div className="grid-paint-workspace">
+        <div className="grid-paint-stage">
+            <div
+              ref={frameRef}
+              className="grid-paint-frame enter"
+              style={{ "--i": 2 } as React.CSSProperties}
+              role="application"
+              aria-label="Paint frame"
+              aria-describedby={hintId}
+              tabIndex={0}
+              data-tool={tool}
+              data-relief={relief.shown || undefined}
+              onFocus={(event) =>
+                setKeyboardFocus(event.currentTarget.matches(":focus-visible"))
+              }
+              onBlur={() => setKeyboardFocus(false)}
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={endStroke}
+              onPointerCancel={endStroke}
+              onLostPointerCapture={endStroke}
+              onPointerLeave={() => setHover(null)}
+              onContextMenu={(event) => event.preventDefault()}
+              onKeyDown={onFrameKeyDown}
+            >
+              <svg
+                ref={svgRef}
+                viewBox={`0 0 ${FRAME} ${FRAME}`}
+                aria-hidden="true"
+                focusable="false"
               >
-                <input
-                  ref={customRef}
-                  type="color"
-                  className="grid-paint-swatch-input"
-                  onClick={() => pick("custom")}
-                  onChange={(event) => {
-                    setCustomColor(event.target.value);
-                    pick("custom");
-                  }}
+                {melted && lines}
+                <g>{jointLayers.fillets}</g>
+                <g>{jointLayers.fills}</g>
+                {cells}
+                {!melted && lines}
+                {evaporating}
+                {meltedPreview ? (
+                  <path
+                    className="grid-paint-preview"
+                    d={meltedPreview}
+                    fill={paint ?? undefined}
+                  />
+                ) : (
+                  hovered && (
+                    <polygon
+                      className="grid-paint-preview"
+                      points={hovered.svgPoints}
+                      fill={paint ?? undefined}
+                    />
+                  )
+                )}
+                <polygon
+                  className="grid-paint-cursor"
+                  points={tiling.cell(cursorKey)!.svgPoints}
                 />
-                <span
-                  className="grid-paint-swatch-dot"
-                  style={{
-                    background: customColor ?? `var(${paintToken("custom")})`,
-                  }}
-                >
-                  <span className="grid-paint-swatch-badge">
-                    <Plus aria-hidden="true" />
-                  </span>
-                </span>
-                <span className="sr-only">Custom color</span>
-              </label>
-            </fieldset>
-          </fieldset>
+              </svg>
+              <canvas
+                ref={relief.canvasRef}
+                className="grid-paint-relief"
+                aria-hidden="true"
+              />
+            </div>
+        </div>
+      </div>
 
-          <div className="grid-paint-actions">
-            <Button
-              variant="ghost"
-              icon={Undo2}
-              disabled={!state.history.length}
-              onClick={onUndo}
-            >
-              Undo
-            </Button>
-            <Button
-              variant="ghost"
-              icon={Trash2}
-              disabled={empty}
-              data-sound="swoosh"
-              onClick={onClear}
-            >
-              Clear
-            </Button>
-            <Button
-              variant="outline"
-              icon={Download}
-              disabled={empty}
-              data-sound="send"
-              onClick={onDownload}
-            >
-              Download PNG
-            </Button>
-          </div>
+      {/* --- Inspector: everything that acts on the board. --- */}
+      <aside
+        className="grid-paint-panel grid-paint-inspector enter"
+        style={{ "--i": 3 } as React.CSSProperties}
+        aria-label="Grid Paint settings"
+      >
+        <div className="grid-paint-settings">
+          <IconButton
+            variant="ghost"
+            icon={Undo2}
+            aria-label="Undo"
+            className="grid-paint-undo"
+            disabled={!state.history.length}
+            data-sound="none"
+            onClick={onUndo}
+          />
+          <SoundToggle />
+          <ThemeToggle />
         </div>
 
-        <p role="status" className="sr-only">
-          {announcement}
-        </p>
-      </div>
-    </ShowcaseStage>
+        <Section title="Grid">
+          <VariantSwitcher
+            label="Cell shape"
+            options={SHAPE_OPTIONS}
+            sound="none"
+            value={state.grid.shape}
+            onChange={(shape) => changeGrid({ ...state.grid, shape })}
+          />
+          <VariantSwitcher
+            label="Density"
+            options={DENSITY_OPTIONS}
+            sound="none"
+            value={state.grid.density}
+            onChange={(density) => changeGrid({ ...state.grid, density })}
+          />
+        </Section>
+
+        <Section title="Paint">
+          <VariantSwitcher
+            label="Tool"
+            options={TOOL_OPTIONS}
+            sound="none"
+            value={tool}
+            onChange={(next) => {
+              playTool(next, voice);
+              setTool(next);
+            }}
+          />
+        <fieldset className="grid-paint-swatches">
+          <legend className="sr-only">Color</legend>
+          {SWATCHES.map(({ id, label }) => (
+            <label key={id} className="grid-paint-swatch">
+              <input
+                type="radio"
+                name={swatchName}
+                value={id}
+                checked={swatch === id}
+                onChange={() => pick(id)}
+                className="grid-paint-swatch-input"
+              />
+              <span
+                className="grid-paint-swatch-dot"
+                style={{ background: `var(${paintToken(id)})` }}
+              />
+              <span className="sr-only">{label}</span>
+            </label>
+          ))}
+          <label
+            className="grid-paint-swatch"
+            data-selected={swatch === "custom" || undefined}
+          >
+            <input
+              ref={customRef}
+              type="color"
+              className="grid-paint-swatch-input"
+              onClick={() => pick("custom")}
+              onChange={(event) => {
+                setCustomColor(event.target.value);
+                pick("custom");
+              }}
+            />
+            <span
+              className="grid-paint-swatch-dot"
+              style={{
+                background: customColor ?? `var(${paintToken("custom")})`,
+              }}
+            >
+              <span className="grid-paint-swatch-badge">
+                <Plus aria-hidden="true" />
+              </span>
+            </span>
+            <span className="sr-only">Custom color</span>
+          </label>
+        </fieldset>
+        </Section>
+
+        <Section title="Melt">
+          <Slider
+            label="Melt"
+            value={melt * 100}
+            onChange={(percent) => {
+              const next = Math.round(percent) / 100;
+              const tenth = meltStep(next);
+              if (tenth !== meltTenth.current) playMelt(tenth);
+              meltTenth.current = tenth;
+              setMelt(next);
+            }}
+            celebrate={false}
+            readout="end"
+          />
+        </Section>
+
+        <Section
+          title="Relief"
+          action={
+            <div className="grid-paint-section-tools">
+              <IconButton
+                variant="ghost"
+                icon={Compass}
+                aria-label="Turn the board back"
+                disabled={!relief.relief || !relief.turned}
+                data-sound="none"
+                onClick={(event) => {
+                  handOffFocus(event.currentTarget);
+                  playTurnBack();
+                  relief.resetTurn();
+                }}
+              />
+              <IconButton
+                variant="ghost"
+                icon={RotateCw}
+                aria-label="Turn the board"
+                disabled={!relief.relief}
+                data-sound="none"
+                onClick={() => {
+                  playTurn();
+                  relief.turn();
+                }}
+              />
+            </div>
+          }
+        >
+          <Slider
+            label="Relief"
+            value={relief.relief * 100}
+            onChange={(percent) => {
+              const next = Math.round(percent) / 100;
+              const tenth = reliefStep(next);
+              if (tenth !== reliefTenth.current) playRelief(tenth);
+              reliefTenth.current = tenth;
+              relief.setRelief(next);
+            }}
+            celebrate={false}
+            readout="end"
+          />
+        </Section>
+
+        <div className="grid-paint-actions">
+          <Button
+            variant="ghost"
+            icon={Trash2}
+            disabled={empty}
+            data-sound="none"
+            onClick={onClear}
+          >
+            Clear
+          </Button>
+          <Button
+            variant="solid"
+            icon={Download}
+            className="grid-paint-download"
+            disabled={empty}
+            data-sound="none"
+            onClick={onDownload}
+          >
+            Download PNG
+          </Button>
+        </div>
+      </aside>
+
+      <p id={hintId} className="sr-only">
+        Drag to paint; drag with the right button to erase. With the
+        keyboard, the arrow keys move the cursor, Space or Enter paints the
+        cell under it, Shift with an arrow paints as it moves, and Command
+        or Control Z undoes.
+      </p>
+      <p role="status" className="sr-only">
+        {announcement}
+      </p>
+    </div>
+  );
+}
+
+/** A titled group of the inspector, with room for a control by its title. */
+function Section({
+  title,
+  action,
+  children,
+}: {
+  title: string;
+  action?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  const id = useId();
+  const heading = (
+    <h2 id={id} className="grid-paint-legend">
+      {title}
+    </h2>
+  );
+  return (
+    <section className="grid-paint-section" aria-labelledby={id}>
+      {action ? (
+        <div className="grid-paint-section-head">
+          {heading}
+          {action}
+        </div>
+      ) : (
+        heading
+      )}
+      {children}
+    </section>
   );
 }
 

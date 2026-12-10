@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import PageShell from "@/app/components/PageShell";
 import UiSounds from "@/app/components/UiSounds";
-import ComponentShowcase from "@/app/components/playground/ComponentShowcase";
 import GridPaint from "@/app/components/playground/GridPaint";
 import { pageMetadata } from "@/lib/metadata";
 
@@ -12,20 +11,13 @@ export const metadata: Metadata = pageMetadata({
   path: "/playground/grid-paint",
 });
 
+// The board fills the window, like Poster Studio, so it brings its own
+// title, back link and source link rather than the showcase scaffold's.
 export default function GridPaintPage() {
   return (
     <PageShell>
       <UiSounds hover={false} />
-      <ComponentShowcase
-        title="Grid Paint"
-        sourcePath="app/components/playground/GridPaint.tsx"
-        description="A paint frame on a grid. Drag across it and every cell you
-          cross fills with color. Pick the cell shape and density on the
-          right, or mix your own color; switch grids mid-picture and the
-          painting moves into the new cells."
-      >
-        <GridPaint />
-      </ComponentShowcase>
+      <GridPaint />
     </PageShell>
   );
 }

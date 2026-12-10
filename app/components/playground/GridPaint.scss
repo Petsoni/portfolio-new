@@ -1,16 +1,23 @@
 // ---------------------------------------------------------------------------
-// GridPaint — the paint frame and its panel. The panel sits on the frame's
-// right while both fit and drops under it when they don't, with no
-// breakpoint: the frame takes the room, the panel holds its width.
+// GridPaint — a full-window board, laid out as Poster Studio is: three
+// floating panels on the sunken surface, what the board is on the left,
+// the board in the middle, and on the right everything that acts on it.
+// Narrower than $stack-below, they stack in that order and the page
+// scrolls.
 // ---------------------------------------------------------------------------
 
-// The panel's width beside the frame, and the narrowest the frame gets
-// before the panel wraps under it.
-$panel-width: 256px;
-$frame-min: 280px;
-// Beside each other, the frame takes all the spare room: its grow factor
-// dwarfs the panel's 1. Alone on a line, each fills it.
-$frame-grow: 999;
+$about-width: 248px;
+// Wide enough for the four shapes and three densities on one row each.
+$inspector-width: 312px;
+// Below this width the three columns stack.
+$stack-below: 1024px;
+// Stacked, the board is never taller than this much of the screen.
+$stage-stacked-height: 78svh;
+// Panels are concentric with the controls inside them.
+$panel-radius: calc(var(--radius-control) + var(--space-1));
+// The inspector's top row lines its icons' glyphs, not their circles, up
+// with the panel's edges.
+$icon-size: 16px;
 
 // A swatch: a dot in a tap-sized target; picked, a ring $ring-gap outside.
 $swatch-dot: 28px;
@@ -26,23 +33,123 @@ $preview-opacity: 0.4;
 // A grid line between two painted cells shows at this strength.
 $joined-line-opacity: 0.3;
 
-.grid-paint {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: var(--space-8);
-  width: 100%;
+// The board takes the whole window: the site's header and footer step
+// aside (its two settings move into the inspector), and the page stops
+// scrolling under it.
+body:has(.grid-paint) {
+  overflow: hidden;
+
+  .site-header,
+  .site-footer {
+    display: none;
+  }
 }
 
-// --- The frame ------------------------------------------------------------
+.grid-paint {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  grid-template-columns: $about-width minmax(0, 1fr) $inspector-width;
+  grid-template-rows: minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--surface-sunken);
+
+  // Stacked, each row is as tall as what is in it, and the board scrolls.
+  @media (max-width: $stack-below) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    grid-auto-rows: max-content;
+    overflow-y: auto;
+  }
+}
+
+.grid-paint-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-4);
+  border: 1px solid var(--line-subtle);
+  border-radius: $panel-radius;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-tactile);
+
+  @media (max-width: $stack-below) {
+    overflow: visible;
+  }
+}
+
+// --- About ------------------------------------------------------------------
+
+.grid-paint-heading {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+// The page's h1, set small: in a tool, the work is the headline.
+.grid-paint-title {
+  margin-top: var(--space-2);
+  font-size: var(--text-lede);
+  line-height: var(--leading-lede);
+  letter-spacing: var(--tracking-body);
+  text-box: none;
+}
+
+.grid-paint-subtitle,
+.grid-paint-about {
+  color: var(--ink-muted);
+}
+
+.grid-paint-source {
+  margin-top: auto;
+
+  a {
+    font-weight: 500;
+    text-decoration: underline;
+    text-underline-position: from-font;
+  }
+}
+
+// --- The board --------------------------------------------------------------
+
+.grid-paint-workspace {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+
+// The board is as large as the stage allows, square. Stacked, the stage is
+// as tall as the board, which fills its width up to $stage-stacked-height.
+.grid-paint-stage {
+  --stage-height: 100cqh;
+  container-type: size;
+  justify-self: stretch;
+  display: grid;
+  place-items: center;
+  min-height: 0;
+
+  @media (max-width: $stack-below) {
+    --stage-height: #{$stage-stacked-height};
+    container-type: inline-size;
+  }
+}
 
 .grid-paint-frame {
-  flex: $frame-grow 1 $frame-min;
-  min-width: 0;
+  position: relative;
+  width: min(100cqw, var(--stage-height));
   aspect-ratio: 1;
   overflow: hidden;
-  border: 1px solid var(--line-border);
   border-radius: var(--radius-control);
+  // A ring, not a border: a border would take from the picture's square.
+  box-shadow:
+    0 0 0 1px var(--line-border),
+    var(--shadow-tactile);
   background: var(--surface-raised);
   cursor: crosshair;
   // A finger on the frame paints instead of scrolling the page.
@@ -60,7 +167,27 @@ $joined-line-opacity: 0.3;
   }
 }
 
+// Relief draws the picture on a canvas over the frame, in place of the flat
+// picture, which stays laid out (it sizes the strokes) but unseen.
+.grid-paint-relief {
+  position: absolute;
+  inset: 0;
+  display: none;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+
+  .grid-paint-frame[data-relief] & {
+    display: block;
+  }
+}
+
+.grid-paint-frame[data-relief] svg {
+  visibility: hidden;
+}
+
 // Drawn over the paint, so the grid stays readable across painted cells.
+// Melted, drawn under it, so each colour reads as one shape.
 .grid-paint-lines {
   fill: none;
   stroke: var(--line-border);
@@ -83,6 +210,51 @@ $joined-line-opacity: 0.3;
   @media (prefers-reduced-motion: no-preference) {
     animation: grid-paint-stamp var(--duration-press) var(--ease-out);
   }
+}
+
+// Melted, the paint where cells of a colour meet. A joint grows in from
+// the point its cells touch (its inline transform-origin, in the frame's
+// units), on a transition rather than keyframes, so one caught growing
+// carries on from wherever it has got to.
+.grid-paint-joint {
+  transform-box: view-box;
+
+  @media (prefers-reduced-motion: no-preference) {
+    transition:
+      transform var(--duration-melt) var(--ease-melt),
+      opacity var(--duration-melt) var(--ease-out);
+
+    @starting-style {
+      transform: scale(0);
+    }
+
+    // Gathered at a vertex, three cells or more round it, a joint has no
+    // one point to grow from: it lands like a cell, from --stamp-scale,
+    // fading in, and fills its corner instead of sprouting from it.
+    &[data-at-vertex] {
+      @starting-style {
+        opacity: 0;
+        transform: scale(var(--stamp-scale));
+      }
+    }
+  }
+
+  // Left when a cell went, it is there at once.
+  &[data-sudden] {
+    transition: none;
+  }
+}
+
+// Melted pieces of one colour meet edge to edge; each is also stroked in
+// its colour, this wide on screen, so no hairline of canvas shows between.
+$seam-width: 1px;
+
+.grid-paint-joint,
+.grid-paint-cell,
+.grid-paint-seam {
+  stroke-width: $seam-width;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
 }
 
 @keyframes grid-paint-stamp {
@@ -155,30 +327,55 @@ $joined-line-opacity: 0.3;
   }
 }
 
-// --- The panel ------------------------------------------------------------
+// --- Inspector --------------------------------------------------------------
 
-.grid-paint-panel {
-  flex: 1 1 $panel-width;
+// Undo on the left; on the right the site's sound and theme settings,
+// which the header held. Their glyphs, not their boxes, meet the panel's
+// top and side edges.
+.grid-paint-settings {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-  min-width: 0;
+  align-items: center;
+  gap: var(--space-1);
+  margin-block-start: calc((#{$icon-size} - var(--icon-button-size)) / 2);
+  margin-inline: calc((#{$icon-size} - var(--icon-button-size)) / 2);
 }
 
-.grid-paint-group {
+// Undo's tap target reaches past its circle; in the row it takes the
+// circle's room, as the settings do, and pushes them to the far end.
+.grid-paint-undo {
+  margin-block: calc((var(--icon-button-size) - var(--tap-target)) / 2);
+  margin-inline: calc((var(--icon-button-size) - var(--tap-target)) / 2) auto;
+}
+
+.grid-paint-section {
   display: flex;
   flex-direction: column;
+  gap: var(--space-4);
+}
+
+// A section's title with a control of its own at the other end, its glyph
+// on the panel's edge.
+.grid-paint-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: var(--space-2);
-  min-inline-size: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
+  margin-block: calc((#{$icon-size} - var(--icon-button-size)) / 2);
+  margin-inline-end: calc((#{$icon-size} - var(--icon-button-size)) / 2);
 }
 
-// A fieldset's legend sits outside its flex layout, so it spaces itself.
+// The controls by a section's title, spaced like the settings row's.
+.grid-paint-section-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+// Section titles at body size: set apart by weight and color.
 .grid-paint-legend {
-  margin-bottom: var(--space-2);
-  padding: 0;
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+  letter-spacing: var(--tracking-body);
   font-weight: 500;
   color: var(--ink-heading);
 }
@@ -270,8 +467,25 @@ $joined-line-opacity: 0.3;
   }
 }
 
+// The way out of the panel stays in reach: pinned to its foot while the
+// sections scroll behind.
 .grid-paint-actions {
+  position: sticky;
+  bottom: calc(-1 * var(--space-4));
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+  margin: auto calc(-1 * var(--space-4)) calc(-1 * var(--space-4));
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border-top: 1px solid var(--line-subtle);
+  background: var(--surface-raised);
+
+  // Clear takes a row; Download the next, edge to edge.
+  > .tactile-button {
+    flex: 1 1 0;
+  }
+
+  > .grid-paint-download {
+    flex-basis: 100%;
+  }
 }
